@@ -11,6 +11,7 @@ import { PieChart, Pie, Cell, ResponsiveContainer, Legend, Tooltip } from "recha
 
 import { AppState, Kelas, Siswa, TujuanPembelajaran, SubdimensiKokurikuler, NilaiIntrakurikuler, NilaiKokurikuler, CatatanAnak, Kehadiran, DataSekolah, UserProfile, KategoriIntrakurikuler, LabelP5 } from "../lib/types";
 import { seedData, initialKategoriIntrakurikuler } from "../lib/seed";
+import { loginBgBase64 } from "../lib/loginBgData";
 
 // Firebase Integration
 import { auth, db, googleProvider, OperationType, handleFirestoreError } from "../lib/firebase";
@@ -1970,16 +1971,26 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
 
   if (!currentUser) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-screen bg-slate-50 p-4">
-        <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden p-8 space-y-6 animate-fade-in">
+      <div className="relative flex flex-col items-end justify-center min-h-screen p-6 md:pr-16 overflow-hidden bg-slate-900">
+        {/* Background 3D Realistik Image with Overlay */}
+        <div className="absolute inset-0 z-0">
+          <img 
+            src={loginBgBase64} 
+            alt="PAUD Kusuma Mijen Demak Gate" 
+            className="w-full h-full object-cover object-center filter brightness-100 contrast-105 animate-fade-in"
+          />
+          <div className="absolute inset-0 bg-gradient-to-r from-slate-950/70 via-slate-950/25 to-transparent"></div>
+        </div>
+
+        <div className="relative z-10 w-full max-w-md bg-white/95 backdrop-blur-md rounded-3xl border border-white/20 shadow-2xl overflow-hidden p-8 space-y-6 animate-fade-in">
           {state.dataSekolah?.logoLogin && (
             <div className="flex justify-center -mb-2">
               <img src={state.dataSekolah.logoLogin} alt="Logo Login" className="max-h-20 max-w-[200px] object-contain" />
             </div>
           )}
           <div className="text-center space-y-2">
-            <h1 className="text-2xl font-bold text-slate-800 font-display">Aplikasi Raport PAUD</h1>
-            <p className="text-sm text-neutral-500">Tempat Penitipan Anak - Kurikulum Merdeka</p>
+            <h1 className="text-2xl font-bold text-slate-900 font-display">PAUD KUSUMA MIJEN</h1>
+            <p className="text-xs font-semibold text-emerald-700 tracking-wider uppercase">Gerbang Berangkat Sekolah &bull; Kurikulum Merdeka</p>
           </div>
 
           <div className="pt-2">
@@ -1992,27 +2003,27 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
 
             <form onSubmit={handleUsernameLogin} className="space-y-4">
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-slate-600 uppercase">Nama Pengguna (Username)</label>
+                <label className="block text-xs font-bold text-slate-700 uppercase">Nama Pengguna (Username)</label>
                 <input
                   type="text"
                   required
                   value={loginUsername}
                   onChange={(e) => setLoginUsername(e.target.value)}
                   placeholder="Contoh: admin atau nama_guru"
-                  className="w-full text-sm p-3 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-slate-50/50"
+                  className="w-full text-sm p-3 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 bg-white shadow-inner"
                   disabled={loginLoading}
                 />
               </div>
 
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-slate-600 uppercase">Kata Sandi (Password)</label>
+                <label className="block text-xs font-bold text-slate-700 uppercase">Kata Sandi (Password)</label>
                 <input
                   type="password"
                   required
                   value={loginPassword}
                   onChange={(e) => setLoginPassword(e.target.value)}
                   placeholder="Masukkan kata sandi Anda"
-                  className="w-full text-sm p-3 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-slate-50/50"
+                  className="w-full text-sm p-3 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 bg-white shadow-inner"
                   disabled={loginLoading}
                 />
               </div>
@@ -2020,7 +2031,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
               <button
                 type="submit"
                 disabled={loginLoading}
-                className="w-full py-3 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white font-bold rounded-xl text-sm flex items-center justify-center gap-2 shadow transition-all cursor-pointer"
+                className="w-full py-3 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white font-bold rounded-xl text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/30 transition-all cursor-pointer"
               >
                 {loginLoading ? (
                   <>
@@ -2029,7 +2040,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                   </>
                 ) : (
                   <>
-                    <CheckCircle className="w-4 h-4" /> Masuk ke Laporan
+                    <CheckCircle className="w-4 h-4" /> Masuk ke Sistem Raport
                   </>
                 )}
               </button>
