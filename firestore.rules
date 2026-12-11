@@ -12,6 +12,21 @@ service cloud.firestore {
       ); 
     }
     function isGuru() { return isSignedIn() && (isAdmin() || (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == "guru")); }
+    function canGuruAccessClassData(kData) {
+      return (kData.get('waliKelasUid', '') != '' && kData.get('waliKelasUid', '') == request.auth.uid) ||
+             (kData.get('waliKelasEmail', '') != '' && request.auth.token.email != null && kData.get('waliKelasEmail', '') == request.auth.token.email) ||
+             (kData.get('waliKelasUid', '') == '' && kData.get('waliKelasEmail', '') == '');
+    }
+    function isClassTeacher(year, kelasId) {
+      return kelasId is string && kelasId.size() > 0 &&
+        exists(/databases/$(database)/documents/tahun_pelajaran/$(year)/kelas/$(kelasId)) &&
+        canGuruAccessClassData(get(/databases/$(database)/documents/tahun_pelajaran/$(year)/kelas/$(kelasId)).data);
+    }
+    function isStudentClassTeacher(year, siswaId) {
+      return siswaId is string && siswaId.size() > 0 &&
+        exists(/databases/$(database)/documents/tahun_pelajaran/$(year)/siswa/$(siswaId)) &&
+        isClassTeacher(year, get(/databases/$(database)/documents/tahun_pelajaran/$(year)/siswa/$(siswaId)).data.idKelas);
+    }
     
     // Users
     match /users/{userId} {
@@ -71,8 +86,11 @@ service cloud.firestore {
         allow write, create, update, delete: if isAdmin();
       }
       match /siswa/{docId} {
-        allow read, list: if isSignedIn();
-        allow write, create, update, delete: if isGuru();
+        allow get: if isAdmin() || (isGuru() && isClassTeacher(year, resource.data.idKelas));
+        allow list: if isSignedIn();
+        allow create: if isAdmin() || (isGuru() && isClassTeacher(year, request.resource.data.idKelas));
+        allow update: if isAdmin() || (isGuru() && isClassTeacher(year, resource.data.idKelas) && isClassTeacher(year, request.resource.data.idKelas));
+        allow delete: if isAdmin() || (isGuru() && isClassTeacher(year, resource.data.idKelas));
       }
       match /tujuanPembelajaran/{docId} {
         allow read, list: if isSignedIn();
@@ -86,19 +104,23 @@ service cloud.firestore {
       match /semester/{semesterId} {
         match /nilaiIntrakurikuler/{docId} {
           allow read, list: if isSignedIn();
-          allow write, create, update, delete: if isGuru();
+          allow create, update: if isAdmin() || (isGuru() && isStudentClassTeacher(year, request.resource.data.idSiswa));
+          allow delete: if isAdmin() || (isGuru() && (!exists(/databases/$(database)/documents/tahun_pelajaran/$(year)/siswa/$(resource.data.idSiswa)) || isStudentClassTeacher(year, resource.data.idSiswa)));
         }
         match /nilaiKokurikuler/{docId} {
           allow read, list: if isSignedIn();
-          allow write, create, update, delete: if isGuru();
+          allow create, update: if isAdmin() || (isGuru() && isStudentClassTeacher(year, request.resource.data.idSiswa));
+          allow delete: if isAdmin() || (isGuru() && (!exists(/databases/$(database)/documents/tahun_pelajaran/$(year)/siswa/$(resource.data.idSiswa)) || isStudentClassTeacher(year, resource.data.idSiswa)));
         }
         match /catatanAnak/{docId} {
           allow read, list: if isSignedIn();
-          allow write, create, update, delete: if isGuru();
+          allow create, update: if isAdmin() || (isGuru() && isStudentClassTeacher(year, request.resource.data.idSiswa));
+          allow delete: if isAdmin() || (isGuru() && (!exists(/databases/$(database)/documents/tahun_pelajaran/$(year)/siswa/$(resource.data.idSiswa)) || isStudentClassTeacher(year, resource.data.idSiswa)));
         }
         match /kehadiran/{docId} {
           allow read, list: if isSignedIn();
-          allow write, create, update, delete: if isGuru();
+          allow create, update: if isAdmin() || (isGuru() && isStudentClassTeacher(year, request.resource.data.idSiswa));
+          allow delete: if isAdmin() || (isGuru() && (!exists(/databases/$(database)/documents/tahun_pelajaran/$(year)/siswa/$(resource.data.idSiswa)) || isStudentClassTeacher(year, resource.data.idSiswa)));
         }
       }
     }

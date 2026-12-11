@@ -131,6 +131,10 @@ export default function RaportPAUD() {
                   currentUser?.email === "admin@paud.local";
   const currentUid = currentUser?.uid || null;
   const currentRole = currentUserProfile?.role || null;
+  const currentEmail = (currentUser?.email || currentUserProfile?.email || "").trim().toLowerCase();
+  const currentProfileName = (currentUserProfile?.nama || "").trim().toLowerCase();
+  const currentProfileUsername = (currentUserProfile?.username || "").trim().toLowerCase();
+  const [kelasLoaded, setKelasLoaded] = useState(false);
 
   const [activeTab, setActiveTab] = useState<string>("dashboard"); 
   const [isSidebarOpenOnMobile, setIsSidebarOpenOnMobile] = useState<boolean>(false);
@@ -182,7 +186,7 @@ export default function RaportPAUD() {
 
   // Add/Edit Kelas state
   const [kelasForm, setKelasForm] = useState({
-    namaKelas: "", waliKelas: "", nuptkNgty: ""
+    namaKelas: "", waliKelas: "", nuptkNgty: "", waliKelasUid: "", waliKelasEmail: ""
   });
 
   // Add TP state
@@ -328,29 +332,99 @@ export default function RaportPAUD() {
     return () => unsubscribeAuth();
   }, []);
 
-  // Auto-set and lock class filters for logged-in Guru/Teacher
-  useEffect(() => {
-    if (currentUserProfile?.role === "guru" && state.kelas.length > 0) {
-      const profileName = (currentUserProfile?.nama || "").trim().toLowerCase();
-      const profileUsername = (currentUserProfile?.username || "").trim().toLowerCase();
-      
-      const gK = state.kelas.find(k => {
-        const wk = (k.waliKelas || "").trim().toLowerCase();
-        if (!wk) return false;
-        const matchName = Boolean(profileName) && (wk === profileName || wk.includes(profileName) || profileName.includes(wk));
-        const matchUsername = Boolean(profileUsername) && (wk === profileUsername || wk.includes(profileUsername) || profileUsername.includes(wk));
-        return matchName || matchUsername;
-      }) || state.kelas[0];
-      
-      if (gK) {
-        setSelectedKelasFilter(prev => prev !== gK.id ? gK.id : prev);
-        setSelectedKelasFilterIntra(prev => prev !== gK.id ? gK.id : prev);
-        setSelectedKelasFilterKokuri(prev => prev !== gK.id ? gK.id : prev);
-        setSelectedKelasFilterKehadiran(prev => prev !== gK.id ? gK.id : prev);
-        setPrintKelasId(prev => prev !== gK.id ? gK.id : prev);
-      }
+  // Strict teacher-class ownership matching & derived scoped datasets
+  const isClassOwnedByTeacher = (k: Kelas): boolean => {
+    if (isAdmin) return true;
+    const explicitUid = (k.waliKelasUid || "").trim();
+    const explicitEmail = (k.waliKelasEmail || "").trim().toLowerCase();
+    if (explicitUid || explicitEmail) {
+      const matchUid = Boolean(currentUid) && explicitUid === currentUid;
+      const matchTempUid = Boolean(currentProfileUsername) && explicitUid === `temp_${currentProfileUsername}`;
+      const matchEmail = Boolean(currentEmail) && explicitEmail === currentEmail;
+      return matchUid || matchTempUid || matchEmail;
     }
-  }, [state.kelas, currentUserProfile]);
+    // Backward-compatible fallback for classes not yet linked to a specific account UID/email
+    const wk = (k.waliKelas || "").trim().toLowerCase();
+    if (!wk) return false;
+    const matchName = Boolean(currentProfileName) && (
+      wk === currentProfileName ||
+      (currentProfileName.length >= 3 && wk.includes(currentProfileName)) ||
+      (wk.length >= 3 && currentProfileName.includes(wk))
+    );
+    const matchUsername = Boolean(currentProfileUsername) && (
+      wk === currentProfileUsername ||
+      (currentProfileUsername.length >= 3 && wk.includes(currentProfileUsername))
+    );
+    return matchName || matchUsername;
+  };
+
+  const visibleKelas = isAdmin ? state.kelas : state.kelas.filter(isClassOwnedByTeacher);
+  const visibleKelasKey = visibleKelas.map(k => k.id).sort().join(",");
+  const visibleKelasIds = new Set(visibleKelas.map(k => k.id));
+  const visibleSiswa = isAdmin
+    ? state.siswa
+    : state.siswa.filter(s => Boolean(s.idKelas) && visibleKelasIds.has(s.idKelas));
+  const visibleSiswaIds = new Set(visibleSiswa.map(s => s.id));
+  const visibleTps = isAdmin
+    ? state.tujuanPembelajaran
+    : state.tujuanPembelajaran.filter(tp => Boolean(tp.idKelas) && visibleKelasIds.has(tp.idKelas));
+  const visibleSubs = isAdmin
+    ? state.subdimensiKokurikuler
+    : state.subdimensiKokurikuler.filter(sub => Boolean(sub.idKelas) && visibleKelasIds.has(sub.idKelas));
+
+  const canAccessKelas = (idKelas?: string) => isAdmin || (Boolean(idKelas) && visibleKelasIds.has(idKelas as string));
+  const canAccessSiswa = (idSiswa?: string) => isAdmin || (Boolean(idSiswa) && visibleSiswaIds.has(idSiswa as string));
+
+  // Auto-set and lock class/student filters for logged-in Guru/Teacher (strictly scoped, NO fallback to state.kelas[0])
+  useEffect(() => {
+    if (!currentUid) return;
+    if (!isAdmin) {
+      const allowedIds = visibleKelasKey ? visibleKelasKey.split(",") : [];
+      if (allowedIds.length === 0) {
+        setSelectedKelasFilter("");
+        setSelectedKelasFilterIntra("");
+        setSelectedKelasFilterKokuri("");
+        setSelectedKelasFilterKehadiran("");
+        setPrintKelasId("");
+        setSelectedSiswaIdIntra("");
+        setSelectedSiswaIdKokuri("");
+        setSelectedSiswaIdCatatan("");
+        setPrintSiswaId("");
+        return;
+      }
+      const firstId = allowedIds[0];
+      setSelectedKelasFilter(prev => (prev && allowedIds.includes(prev)) ? prev : firstId);
+      setSelectedKelasFilterIntra(prev => {
+        if (prev && allowedIds.includes(prev)) return prev;
+        setSelectedSiswaIdIntra("");
+        return firstId;
+      });
+      setSelectedKelasFilterKokuri(prev => {
+        if (prev && allowedIds.includes(prev)) return prev;
+        setSelectedSiswaIdKokuri("");
+        return firstId;
+      });
+      setSelectedKelasFilterKehadiran(prev => (prev && allowedIds.includes(prev)) ? prev : firstId);
+      setPrintKelasId(prev => {
+        if (prev && allowedIds.includes(prev)) return prev;
+        setPrintSiswaId("");
+        return firstId;
+      });
+    }
+  }, [currentUid, isAdmin, visibleKelasKey]);
+
+  // Clear selected student if student is outside teacher's visible students
+  useEffect(() => {
+    if (!currentUid || isAdmin) return;
+    const allowedKelasSet = new Set(visibleKelasKey ? visibleKelasKey.split(",") : []);
+    const allowedSiswa = new Set(
+      state.siswa.filter(s => Boolean(s.idKelas) && allowedKelasSet.has(s.idKelas)).map(s => s.id)
+    );
+    if (selectedSiswaIdIntra && !allowedSiswa.has(selectedSiswaIdIntra)) setSelectedSiswaIdIntra("");
+    if (selectedSiswaIdKokuri && !allowedSiswa.has(selectedSiswaIdKokuri)) setSelectedSiswaIdKokuri("");
+    if (selectedSiswaIdCatatan && !allowedSiswa.has(selectedSiswaIdCatatan)) setSelectedSiswaIdCatatan("");
+    if (printSiswaId && !allowedSiswa.has(printSiswaId)) setPrintSiswaId("");
+  }, [currentUid, isAdmin, state.siswa, visibleKelasKey, selectedSiswaIdIntra, selectedSiswaIdKokuri, selectedSiswaIdCatatan, printSiswaId]);
 
   // Keep draft Tahun Pelajaran synchronized with Firestore dataSekolah
   useEffect(() => {
@@ -459,24 +533,21 @@ export default function RaportPAUD() {
     };
   }, [currentUid, currentRole, isAdmin]);
 
-  // 2b. Listen to yearly-scoped and semester-scoped data collections
+  // 2b. Listen to yearly-scoped curriculum & classes (required first to determine teacher class ownership)
   useEffect(() => {
     if (!currentUid || !currentRole) return;
     
     const thAjaran = (state.dataSekolah.thAjaran || "").trim();
-    const semester = (state.dataSekolah.semester || "").trim();
     if (!thAjaran) {
+      setKelasLoaded(true);
       setDbLoading(false);
       return;
     }
 
     const normYear = thAjaran.replace(/\//g, "_").replace(/\s+/g, "_");
-    const normSem = (semester || "2_Genap").replace(/\//g, "_").replace(/\s+/g, "_");
-
-    console.log(`Subscribing to year-scoped and semester-scoped collections: ${normYear} / ${normSem}`);
+    setKelasLoaded(false);
 
     if (prevYearRef.current !== normYear) {
-      // If year changed, everything clears out (master data and grading data)
       setState(prev => ({ 
         ...prev, 
         kelas: [], 
@@ -488,50 +559,26 @@ export default function RaportPAUD() {
         catatanAnak: [], 
         kehadiran: [] 
       }));
-    } else if (prevSemRef.current !== normSem) {
-      // If only semester changed within the same year, only grading data clears out, master data stays
-      setState(prev => ({ 
-        ...prev, 
-        nilaiIntrakurikuler: [], 
-        nilaiKokurikuler: [], 
-        catatanAnak: [], 
-        kehadiran: [] 
-      }));
     }
-    
     prevYearRef.current = normYear;
-    prevSemRef.current = normSem;
 
-    // Yearly Collections
     const kCol = collection(db, "tahun_pelajaran", normYear, "kelas");
-    const sCol = collection(db, "tahun_pelajaran", normYear, "siswa");
     const tpCol = collection(db, "tahun_pelajaran", normYear, "tujuanPembelajaran");
     const subCol = collection(db, "tahun_pelajaran", normYear, "subdimensiKokurikuler");
-
-    // Semester Collections (dependent on both thAjaran and semester)
-    const niCol = collection(db, "tahun_pelajaran", normYear, "semester", normSem, "nilaiIntrakurikuler");
-    const nkCol = collection(db, "tahun_pelajaran", normYear, "semester", normSem, "nilaiKokurikuler");
-    const cCol = collection(db, "tahun_pelajaran", normYear, "semester", normSem, "catatanAnak");
-    const khCol = collection(db, "tahun_pelajaran", normYear, "semester", normSem, "kehadiran");
 
     const unmKelas = onSnapshot(kCol, (snap) => {
       const items: Kelas[] = [];
       snap.forEach((doc) => items.push(doc.data() as Kelas));
       setState(prev => ({ ...prev, kelas: items }));
+      setKelasLoaded(true);
       
-      if (items.length > 0) {
+      if (isAdmin && items.length > 0) {
         setSelectedKelasFilter(prev => prev || items[0].id);
         setSelectedKelasFilterIntra(prev => prev || items[0].id);
         setSelectedKelasFilterKokuri(prev => prev || items[0].id);
         setPrintKelasId(prev => prev || items[0].id);
       }
     }, (error) => handleFirestoreError(error, OperationType.LIST, `tahun_pelajaran/${normYear}/kelas`));
-
-    const unmSiswa = onSnapshot(sCol, (snap) => {
-      const items: Siswa[] = [];
-      snap.forEach((doc) => items.push(doc.data() as Siswa));
-      setState(prev => ({ ...prev, siswa: items }));
-    }, (error) => handleFirestoreError(error, OperationType.LIST, `tahun_pelajaran/${normYear}/siswa`));
 
     const unmTp = onSnapshot(tpCol, (snap) => {
       const items: TujuanPembelajaran[] = [];
@@ -544,6 +591,74 @@ export default function RaportPAUD() {
       snap.forEach((doc) => items.push(doc.data() as SubdimensiKokurikuler));
       setState(prev => ({ ...prev, subdimensiKokurikuler: items }));
     }, (error) => handleFirestoreError(error, OperationType.LIST, `tahun_pelajaran/${normYear}/subdimensiKokurikuler`));
+
+    return () => {
+      unmKelas();
+      unmTp();
+      unmSub();
+    };
+  }, [currentUid, currentRole, isAdmin, state.dataSekolah.thAjaran]);
+
+  // 2c. Listen to siswa & semester-scoped grading collections, strictly scoped by teacher's assigned classes
+  useEffect(() => {
+    if (!currentUid || !currentRole || !kelasLoaded) return;
+
+    const thAjaran = (state.dataSekolah.thAjaran || "").trim();
+    const semester = (state.dataSekolah.semester || "").trim();
+    if (!thAjaran) {
+      setDbLoading(false);
+      return;
+    }
+
+    const normYear = thAjaran.replace(/\//g, "_").replace(/\s+/g, "_");
+    const normSem = (semester || "2_Genap").replace(/\//g, "_").replace(/\s+/g, "_");
+
+    if (prevSemRef.current !== normSem) {
+      setState(prev => ({ 
+        ...prev, 
+        nilaiIntrakurikuler: [], 
+        nilaiKokurikuler: [], 
+        catatanAnak: [], 
+        kehadiran: [] 
+      }));
+    }
+    prevSemRef.current = normSem;
+
+    const allowedClassIds = visibleKelasKey ? visibleKelasKey.split(",") : [];
+    if (!isAdmin && allowedClassIds.length === 0) {
+      // Teacher is not assigned to any class: do not fetch any students or grades
+      setState(prev => ({
+        ...prev,
+        siswa: [],
+        nilaiIntrakurikuler: [],
+        nilaiKokurikuler: [],
+        catatanAnak: [],
+        kehadiran: []
+      }));
+      setDbLoading(false);
+      return;
+    }
+
+    const sCol = collection(db, "tahun_pelajaran", normYear, "siswa");
+    const sQuery = (!isAdmin && allowedClassIds.length <= 30)
+      ? query(sCol, where("idKelas", "in", allowedClassIds))
+      : sCol;
+
+    const niCol = collection(db, "tahun_pelajaran", normYear, "semester", normSem, "nilaiIntrakurikuler");
+    const nkCol = collection(db, "tahun_pelajaran", normYear, "semester", normSem, "nilaiKokurikuler");
+    const cCol = collection(db, "tahun_pelajaran", normYear, "semester", normSem, "catatanAnak");
+    const khCol = collection(db, "tahun_pelajaran", normYear, "semester", normSem, "kehadiran");
+
+    const unmSiswa = onSnapshot(sQuery, (snap) => {
+      const items: Siswa[] = [];
+      snap.forEach((doc) => {
+        const d = doc.data() as Siswa;
+        if (isAdmin || (Boolean(d.idKelas) && allowedClassIds.includes(d.idKelas))) {
+          items.push(d);
+        }
+      });
+      setState(prev => ({ ...prev, siswa: items }));
+    }, (error) => handleFirestoreError(error, OperationType.LIST, `tahun_pelajaran/${normYear}/siswa`));
 
     const unmNilaiIntra = onSnapshot(niCol, (snap) => {
       const items: NilaiIntrakurikuler[] = [];
@@ -571,16 +686,13 @@ export default function RaportPAUD() {
     }, (error) => handleFirestoreError(error, OperationType.LIST, `tahun_pelajaran/${normYear}/semester/${normSem}/kehadiran`));
 
     return () => {
-      unmKelas();
       unmSiswa();
-      unmTp();
-      unmSub();
       unmNilaiIntra();
       unmNilaiKokuri();
       unmCatatan();
       unmKehadiran();
     };
-  }, [currentUid, currentRole, state.dataSekolah.thAjaran, state.dataSekolah.semester]);
+  }, [currentUid, currentRole, isAdmin, kelasLoaded, state.dataSekolah.thAjaran, state.dataSekolah.semester, visibleKelasKey]);
 
   // Seeding Template data to initial empty firestore DB
   const handleSeedDatabase = async () => {
@@ -857,7 +969,12 @@ export default function RaportPAUD() {
     try {
       if (editingKelas) {
         const docRef = getKelasRef(editingKelas.id);
-        await setDoc(docRef, sanitizeForFirestore({ ...editingKelas, ...kelasForm }));
+        await setDoc(docRef, sanitizeForFirestore({
+          ...editingKelas,
+          ...kelasForm,
+          waliKelasUid: kelasForm.waliKelasUid || "",
+          waliKelasEmail: (kelasForm.waliKelasEmail || "").trim().toLowerCase()
+        }));
         setEditingKelas(null);
       } else {
         const id = "K-" + Date.now();
@@ -866,11 +983,13 @@ export default function RaportPAUD() {
           id,
           namaKelas: kelasForm.namaKelas,
           waliKelas: kelasForm.waliKelas,
-          nuptkNgty: kelasForm.nuptkNgty
+          nuptkNgty: kelasForm.nuptkNgty,
+          waliKelasUid: kelasForm.waliKelasUid || "",
+          waliKelasEmail: (kelasForm.waliKelasEmail || "").trim().toLowerCase()
         };
         await setDoc(docRef, sanitizeForFirestore(newK));
       }
-      setKelasForm({ namaKelas: "", waliKelas: "", nuptkNgty: "" });
+      setKelasForm({ namaKelas: "", waliKelas: "", nuptkNgty: "", waliKelasUid: "", waliKelasEmail: "" });
       setShowAddKelas(false);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, "kelas");
@@ -905,7 +1024,7 @@ export default function RaportPAUD() {
 
   // --- ACTIONS: SISWA ---
   const handleExportSiswa = () => {
-    const dataToExport = state.siswa.map(s => {
+    const dataToExport = visibleSiswa.map(s => {
       const kelas = state.kelas.find(k => k.id === s.idKelas);
       return {
         "ID Siswa (Biarkan kosong jika baru)": s.id,
@@ -930,6 +1049,7 @@ export default function RaportPAUD() {
     });
 
     if (dataToExport.length === 0) {
+      const defaultKelas = visibleKelas[0];
       dataToExport.push({
         "ID Siswa (Biarkan kosong jika baru)": "",
         "Nama Siswa": "Contoh Nama",
@@ -947,8 +1067,8 @@ export default function RaportPAUD() {
         "Tinggi Badan": "100",
         "Berat Badan": "15",
         "Agama": "Islam",
-        "ID Kelas": state.kelas[0]?.id || "",
-        "Nama Kelas (Info)": state.kelas[0]?.namaKelas || "Nama Kelas",
+        "ID Kelas": defaultKelas?.id || "",
+        "Nama Kelas (Info)": defaultKelas?.namaKelas || "Nama Kelas",
       });
     }
 
@@ -964,6 +1084,12 @@ export default function RaportPAUD() {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    if (!isAdmin && visibleKelas.length === 0) {
+      showToast("Akun Anda belum ditautkan ke kelas manapun. Hubungi Admin untuk menautkan kelas Anda.", "error");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
     try {
       const data = await file.arrayBuffer();
       const workbook = XLSX.read(data, { type: "array" });
@@ -974,19 +1100,31 @@ export default function RaportPAUD() {
 
       let countNew = 0;
       let countUpdate = 0;
+      let countSkipped = 0;
 
       for (const row of jsonData) {
         if (!row["Nama Siswa"]) continue;
 
-        let idSiswa = row["ID Siswa (Biarkan kosong jika baru)"];
-        let isUpdate = !!idSiswa && state.siswa.some(s => s.id === String(idSiswa));
+        const rawIdSiswa = row["ID Siswa (Biarkan kosong jika baru)"];
+        const existsInSchool = !!rawIdSiswa && state.siswa.some(s => s.id === String(rawIdSiswa));
+        const isUpdate = !!rawIdSiswa && visibleSiswa.some(s => s.id === String(rawIdSiswa));
 
-        let idKelas = row["ID Kelas"];
-        if (!idKelas && state.kelas.length > 0) {
-           idKelas = state.kelas[0].id;
+        if (existsInSchool && !isUpdate) {
+          countSkipped++;
+          continue;
         }
 
-        const newId = isUpdate ? String(idSiswa) : `siswa-${Date.now()}-${Math.floor(Math.random()*1000)}`;
+        let idKelas = row["ID Kelas"] ? String(row["ID Kelas"]).trim() : "";
+        if (!idKelas && visibleKelas.length > 0) {
+          idKelas = selectedKelasFilter || visibleKelas[0].id;
+        }
+
+        if (!canAccessKelas(idKelas)) {
+          countSkipped++;
+          continue;
+        }
+
+        const newId = isUpdate ? String(rawIdSiswa) : `siswa-${Date.now()}-${Math.floor(Math.random()*1000)}`;
 
         const newS: Siswa = {
           id: newId,
@@ -1020,7 +1158,8 @@ export default function RaportPAUD() {
         else countNew++;
       }
       
-      showToast(`Import selesai: ${countNew} data baru, ${countUpdate} diupdate.`, "success");
+      const skipMsg = countSkipped > 0 ? ` (${countSkipped} dilewati karena bukan kelas Anda)` : "";
+      showToast(`Import selesai: ${countNew} data baru, ${countUpdate} diupdate.${skipMsg}`, countSkipped > 0 && countNew === 0 && countUpdate === 0 ? "error" : "success");
     } catch (err) {
       console.error(err);
       showToast("Gagal mengimpor file Excel", "error");
@@ -1035,6 +1174,16 @@ export default function RaportPAUD() {
     e.preventDefault();
     if (!siswaForm.namaSiswa || !siswaForm.idKelas) {
       showToast("Nama siswa dan Kelas wajib dipilih!", "error");
+      return;
+    }
+
+    if (!canAccessKelas(siswaForm.idKelas)) {
+      showToast("Akses Ditolak: Anda hanya dapat mendaftarkan/mengubah siswa di kelas Anda sendiri!", "error");
+      return;
+    }
+
+    if (editingSiswa && !canAccessSiswa(editingSiswa.id)) {
+      showToast("Akses Ditolak: Siswa ini bukan berada di kelas Anda!", "error");
       return;
     }
 
@@ -1084,8 +1233,13 @@ export default function RaportPAUD() {
   const handleConfirmDeleteSiswa = async () => {
     if (!siswaToDelete) return;
     const id = siswaToDelete.id;
+    if (!canAccessSiswa(id)) {
+      showToast("Akses Ditolak: Anda hanya dapat menghapus siswa di kelas Anda sendiri!", "error");
+      setSiswaToDelete(null);
+      return;
+    }
     try {
-      await deleteDoc(getSiswaRef(id));
+      // Delete child grading records BEFORE deleting siswa so security rules can verify class ownership
       const relatedIntra = state.nilaiIntrakurikuler.filter(n => n.idSiswa === id);
       for (const item of relatedIntra) {
         await deleteDoc(getNilaiIntraRef(id, item.idTp));
@@ -1096,6 +1250,7 @@ export default function RaportPAUD() {
       }
       await deleteDoc(getCatatanRef(id));
       await deleteDoc(getKehadiranRef(id));
+      await deleteDoc(getSiswaRef(id));
 
       if (printSiswaId === id) setPrintSiswaId("");
       showToast(`Berhasil menghapus data siswa ${siswaToDelete.namaSiswa}!`, "success");
@@ -1297,6 +1452,10 @@ export default function RaportPAUD() {
 
   // --- ACTIONS: SAVE GRADES ---
   const handleSetGradeIntra = async (idSiswa: string, idTp: string, val: string) => {
+    if (!canAccessSiswa(idSiswa)) {
+      showToast("Akses Ditolak: Siswa ini bukan berada di kelas Anda!", "error");
+      return;
+    }
     try {
       const docRef = getNilaiIntraRef(idSiswa, idTp);
       if (val === "") {
@@ -1318,6 +1477,10 @@ export default function RaportPAUD() {
   };
 
   const handleUpdateDescriptionIntra = async (idSiswa: string, idTp: string, text: string) => {
+    if (!canAccessSiswa(idSiswa)) {
+      showToast("Akses Ditolak: Siswa ini bukan berada di kelas Anda!", "error");
+      return;
+    }
     try {
       const docRef = getNilaiIntraRef(idSiswa, idTp);
       await setDoc(docRef, { idSiswa, idTp, deskripsi: text }, { merge: true });
@@ -1327,6 +1490,10 @@ export default function RaportPAUD() {
   };
 
   const handleSetGradeKokuri = async (idSiswa: string, idSubdimensi: string, val: string) => {
+    if (!canAccessSiswa(idSiswa)) {
+      showToast("Akses Ditolak: Siswa ini bukan berada di kelas Anda!", "error");
+      return;
+    }
     try {
       const docRef = getNilaiKokuriRef(idSiswa, idSubdimensi);
       if (val === "") {
@@ -1345,6 +1512,10 @@ export default function RaportPAUD() {
   };
 
   const handleUpdateDescriptionKokuri = async (idSiswa: string, idSubdimensi: string, text: string) => {
+    if (!canAccessSiswa(idSiswa)) {
+      showToast("Akses Ditolak: Siswa ini bukan berada di kelas Anda!", "error");
+      return;
+    }
     try {
       const docRef = getNilaiKokuriRef(idSiswa, idSubdimensi);
       await setDoc(docRef, { idSiswa, idSubdimensi, deskripsi: text }, { merge: true });
@@ -1439,6 +1610,10 @@ export default function RaportPAUD() {
 
   // --- ACTIONS: NOTES & AI ASSIST ---
   const handleSaveCatatan = async (idSiswa: string, text: string) => {
+    if (!canAccessSiswa(idSiswa)) {
+      showToast("Akses Ditolak: Siswa ini bukan berada di kelas Anda!", "error");
+      return;
+    }
     try {
       await setDoc(getCatatanRef(idSiswa), { idSiswa, catatan: text });
     } catch (err) {
@@ -1447,7 +1622,11 @@ export default function RaportPAUD() {
   };
 
   const composeAiItemText = async (idSiswa: string, idItem: string, type: "intra" | "kokuri") => {
-    const siswaItem = state.siswa.find(s => s.id === idSiswa);
+    if (!canAccessSiswa(idSiswa)) {
+      showToast("Akses Ditolak: Siswa ini bukan berada di kelas Anda!", "error");
+      return;
+    }
+    const siswaItem = visibleSiswa.find(s => s.id === idSiswa);
     if (!siswaItem) return;
 
     let promptText = "";
@@ -1513,7 +1692,11 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
   };
 
   const composeAiText = async (idSiswa: string) => {
-    const siswaItem = state.siswa.find(s => s.id === idSiswa);
+    if (!canAccessSiswa(idSiswa)) {
+      showToast("Akses Ditolak: Siswa ini bukan berada di kelas Anda!", "error");
+      return;
+    }
+    const siswaItem = visibleSiswa.find(s => s.id === idSiswa);
     if (!siswaItem) return;
 
     setGeneratingAi(idSiswa);
@@ -1575,6 +1758,10 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
 
   // --- ACTIONS: ATTENDANCE ---
   const handleUpdateKehadiran = async (idSiswa: string, field: "sakit" | "ijin" | "tanpaKet", val: number) => {
+    if (!canAccessSiswa(idSiswa)) {
+      showToast("Akses Ditolak: Siswa ini bukan berada di kelas Anda!", "error");
+      return;
+    }
     try {
       const current = state.kehadiran.find(k => k.idSiswa === idSiswa) || { sakit: 0, ijin: 0, tanpaKet: 0 };
       const nextVal = {
@@ -1759,7 +1946,8 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
   };
 
   // --- FILTERED COMPUTATIONS ---
-  const filteredSiswa = state.siswa.filter(s => {
+  const filteredSiswa = visibleSiswa.filter(s => {
+    if (!isAdmin && (!s.idKelas || !visibleKelasIds.has(s.idKelas))) return false;
     const matchClass = selectedKelasFilter ? s.idKelas === selectedKelasFilter : true;
     const q = searchSiswa.toLowerCase();
     const matchSearch = (s.namaSiswa || "").toLowerCase().includes(q) || 
@@ -1770,13 +1958,13 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
 
   const getSiswaClassLabel = (idKelas?: string) => {
     if (!idKelas) return "Belum Masuk Kelas";
-    const found = state.kelas.find(k => k.id === idKelas);
+    const found = visibleKelas.find(k => k.id === idKelas);
     return found ? found.namaKelas : "Kelas Tidak valid";
   };
 
   // Report Card Prep
-  const printSiswa = state.siswa.find(s => s.id === printSiswaId);
-  const printKelasItem = state.kelas.find(k => k.id === printSiswa?.idKelas);
+  const printSiswa = visibleSiswa.find(s => s.id === printSiswaId);
+  const printKelasItem = visibleKelas.find(k => k.id === printSiswa?.idKelas);
   const printCatatanSiswa = state.catatanAnak.find(c => c.idSiswa === printSiswaId)?.catatan || "Ananda aktif bersosialisasi dan mengikuti instruksi dengan baik.";
   const printAbsensi = state.kehadiran.find(k => k.idSiswa === printSiswaId) || { sakit: 0, ijin: 0, tanpaKet: 0 };
 
@@ -2078,8 +2266,8 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                 onClick={() => { 
                   setActiveTab("cetak"); 
                   setIsSidebarOpenOnMobile(false);
-                  if (state.siswa.length > 0 && !printSiswaId) {
-                    setPrintSiswaId(state.siswa[0].id);
+                  if (visibleSiswa.length > 0 && !printSiswaId) {
+                    setPrintSiswaId(visibleSiswa[0].id);
                   }
                 }}
                 className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm transition-all ${
@@ -2114,6 +2302,17 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
             onClick={async () => {
               try {
                 await signOut(auth);
+                setKelasLoaded(false);
+                setSelectedKelasFilter("");
+                setSelectedKelasFilterIntra("");
+                setSelectedKelasFilterKokuri("");
+                setSelectedKelasFilterKehadiran("");
+                setSelectedSiswaIdIntra("");
+                setSelectedSiswaIdKokuri("");
+                setSelectedSiswaIdCatatan("");
+                setPrintKelasId("");
+                setPrintSiswaId("");
+                setSearchSiswa("");
                 setIsSidebarOpenOnMobile(false);
               } catch (signOutErr) {
                 console.error("Gagal keluar:", signOutErr);
@@ -2191,13 +2390,17 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
 
               {/* STATS COUNT */}
               {(() => {
-                const activeKelasId = selectedKelasFilter || state.kelas[0]?.id || "";
-                const classStudents = state.siswa.filter(s => s.idKelas === activeKelasId);
+                const activeKelasId = (selectedKelasFilter && visibleKelasIds.has(selectedKelasFilter))
+                  ? selectedKelasFilter
+                  : (visibleKelas[0]?.id || "");
+                const classStudents = activeKelasId
+                  ? visibleSiswa.filter(s => s.idKelas === activeKelasId)
+                  : [];
                 const totalStudents = classStudents.length;
 
                 // Status computed helper functions
                 const getIntraStatus = (studentId: string, idKelas: string) => {
-                  const classTps = state.tujuanPembelajaran.filter(tp => tp.idKelas === idKelas);
+                  const classTps = visibleTps.filter(tp => tp.idKelas === idKelas);
                   const classTpsCount = classTps.length;
                   if (classTpsCount === 0) return { label: "Belum Dinilai", code: "belum", evaluated: 0, total: 0 };
                   
@@ -2215,7 +2418,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                 };
 
                 const getKokuriStatus = (studentId: string, idKelas: string) => {
-                  const classSubs = state.subdimensiKokurikuler.filter(sub => sub.idKelas === idKelas);
+                  const classSubs = visibleSubs.filter(sub => sub.idKelas === idKelas);
                   const classSubsCount = classSubs.length;
                   if (classSubsCount === 0) return { label: "Belum Dinilai", code: "belum", evaluated: 0, total: 0 };
 
@@ -2244,6 +2447,16 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
 
                 return (
                   <div className="space-y-6">
+                    {!isAdmin && kelasLoaded && visibleKelas.length === 0 && (
+                      <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3 text-amber-800 shadow-sm">
+                        <ShieldAlert className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+                        <div className="text-xs leading-relaxed">
+                          <strong className="block text-sm text-amber-900 mb-0.5">Akun Guru Belum Ditautkan ke Kelas</strong>
+                          Saat ini akun Anda belum ditautkan ke kelompok kelas mana pun. Silakan hubungi Admin Sekolah untuk menautkan akun Anda sebagai wali kelas di menu <strong>Data Kelas</strong> agar data siswa dan lembar penilaian kelas Anda muncul.
+                        </div>
+                      </div>
+                    )}
+
                     {/* STATS BENTO ROW */}
                     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                       <div className="bg-white p-5 rounded-2xl border border-neutral-200 shadow-sm flex items-center gap-4 transition hover:shadow-md">
@@ -2252,7 +2465,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                         </div>
                         <div>
                           <div className="text-neutral-400 text-[10px] font-bold uppercase tracking-wider">Total Siswa</div>
-                          <div className="text-2xl font-black font-display text-slate-800 leading-none mt-1">{state.siswa.length}</div>
+                          <div className="text-2xl font-black font-display text-slate-800 leading-none mt-1">{visibleSiswa.length}</div>
                         </div>
                       </div>
                       
@@ -2262,7 +2475,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                         </div>
                         <div>
                           <div className="text-neutral-400 text-[10px] font-bold uppercase tracking-wider">Total Kelas</div>
-                          <div className="text-2xl font-black font-display text-slate-800 leading-none mt-1">{state.kelas.length}</div>
+                          <div className="text-2xl font-black font-display text-slate-800 leading-none mt-1">{visibleKelas.length}</div>
                         </div>
                       </div>
 
@@ -2272,7 +2485,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                         </div>
                         <div>
                           <div className="text-neutral-400 text-[10px] font-bold uppercase tracking-wider">Total TP</div>
-                          <div className="text-2xl font-black font-display text-slate-800 leading-none mt-1">{state.tujuanPembelajaran.length}</div>
+                          <div className="text-2xl font-black font-display text-slate-800 leading-none mt-1">{visibleTps.length}</div>
                         </div>
                       </div>
 
@@ -2282,7 +2495,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                         </div>
                         <div>
                           <div className="text-neutral-400 text-[10px] font-bold uppercase tracking-wider">Indikator Kokuri</div>
-                          <div className="text-2xl font-black font-display text-slate-800 leading-none mt-1">{state.subdimensiKokurikuler.length}</div>
+                          <div className="text-2xl font-black font-display text-slate-800 leading-none mt-1">{visibleSubs.length}</div>
                         </div>
                       </div>
                     </div>
@@ -2293,20 +2506,27 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                         <h2 className="text-xl font-bold font-display text-slate-800 leading-tight">Monitoring Penilaian</h2>
                         <p className="text-xs text-neutral-400">Pantau kelengkapan nilai Intrakurikuler dan Kokurikuler siswa.</p>
                       </div>
-                      {state.kelas.length > 0 && (
-                        <div className="relative">
-                          <select
-                            value={activeKelasId}
-                            onChange={(e) => setSelectedKelasFilter(e.target.value)}
-                            className="appearance-none font-sans font-medium text-xs text-slate-750 bg-white border border-slate-200 pl-8 pr-10 py-2 rounded-xl hover:bg-slate-50 transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm"
-                          >
-                            {state.kelas.map(k => (
-                              <option key={k.id} value={k.id}>{k.namaKelas}</option>
-                            ))}
-                          </select>
-                          <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
-                          <ChevronDown className="absolute right-2.5 top-2.5 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
-                        </div>
+                      {visibleKelas.length > 0 && (
+                        isAdmin || visibleKelas.length > 1 ? (
+                          <div className="relative">
+                            <select
+                              value={activeKelasId}
+                              onChange={(e) => setSelectedKelasFilter(e.target.value)}
+                              className="appearance-none font-sans font-medium text-xs text-slate-750 bg-white border border-slate-200 pl-8 pr-10 py-2 rounded-xl hover:bg-slate-50 transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm"
+                            >
+                              {visibleKelas.map(k => (
+                                <option key={k.id} value={k.id}>{k.namaKelas}</option>
+                              ))}
+                            </select>
+                            <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
+                            <ChevronDown className="absolute right-2.5 top-2.5 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
+                          </div>
+                        ) : (
+                          <div className="text-xs bg-indigo-50 border border-indigo-150 px-3 py-2 rounded-xl text-indigo-700 font-semibold flex items-center gap-1.5 shadow-sm">
+                            <GraduationCap className="w-3.5 h-3.5" />
+                            Kelas Anda: {visibleKelas[0].namaKelas}
+                          </div>
+                        )
                       )}
                     </div>
 
@@ -2496,7 +2716,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                                   </td>
                                   <td className="py-3 px-4">
                                     <span className="font-semibold text-slate-650 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 uppercase text-[10px]">
-                                      {state.kelas.find(k => k.id === s.idKelas)?.namaKelas || "PAUD"}
+                                      {visibleKelas.find(k => k.id === s.idKelas)?.namaKelas || "PAUD"}
                                     </span>
                                   </td>
                                   <td className="py-3 px-4">
@@ -2571,7 +2791,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                 <button
                   onClick={() => {
                     setEditingKelas(null);
-                    setKelasForm({ namaKelas: "", waliKelas: "", nuptkNgty: "" });
+                    setKelasForm({ namaKelas: "", waliKelas: "", nuptkNgty: "", waliKelasUid: "", waliKelasEmail: "" });
                     setShowAddKelas(!showAddKelas);
                   }}
                   className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-1 shadow-sm transition"
@@ -2600,6 +2820,53 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                           required
                           className="w-full text-sm border border-slate-200 px-3 py-2 rounded-lg focus:outline-indigo-600"
                         />
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <label className="block text-xs font-medium text-slate-600 mb-1">Tautkan Akun Guru (Wali Kelas)</label>
+                        {(() => {
+                          const matchedAccount = allUsersList.find(u =>
+                            (kelasForm.waliKelasUid && (
+                              u.uid === kelasForm.waliKelasUid ||
+                              (u.username && `temp_${u.username.toLowerCase()}` === kelasForm.waliKelasUid.toLowerCase())
+                            )) ||
+                            (kelasForm.waliKelasEmail && (u.email || "").toLowerCase() === kelasForm.waliKelasEmail.toLowerCase())
+                          );
+                          const selectedAccountVal = matchedAccount ? (matchedAccount.uid || matchedAccount.email) : "";
+                          return (
+                            <select
+                              value={selectedAccountVal}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (!val) {
+                                  setKelasForm({ ...kelasForm, waliKelasUid: "", waliKelasEmail: "" });
+                                  return;
+                                }
+                                const selectedUsr = allUsersList.find(u => u.uid === val || (u.email || "").toLowerCase() === val.toLowerCase());
+                                if (selectedUsr) {
+                                  const shouldAutofillName = !kelasForm.waliKelas.trim() || (matchedAccount && kelasForm.waliKelas.trim() === matchedAccount.nama.trim());
+                                  setKelasForm({
+                                    ...kelasForm,
+                                    waliKelasUid: selectedUsr.uid || "",
+                                    waliKelasEmail: (selectedUsr.email || "").trim().toLowerCase(),
+                                    waliKelas: shouldAutofillName ? selectedUsr.nama : kelasForm.waliKelas
+                                  });
+                                }
+                              }}
+                              className="w-full text-sm border border-slate-200 px-3 py-2 rounded-lg bg-white focus:outline-indigo-600"
+                            >
+                              <option value="">-- Belum Ditautkan ke Akun Guru --</option>
+                              {allUsersList
+                                .filter(u => u.username !== "admin_anchor" && u.email !== "admin_anchor")
+                                .map((u, idx) => (
+                                  <option key={u.uid || `usr-opt-${idx}`} value={u.uid || u.email}>
+                                    {u.nama} ({u.username ? `@${u.username}` : u.email}) — {(u.role || "guru").toUpperCase()}
+                                  </option>
+                                ))}
+                            </select>
+                          );
+                        })()}
+                        <p className="text-[10px] text-slate-400 mt-1">Akun guru yang ditautkan hanya dapat melihat, mengelola, dan menilai siswa di kelas ini.</p>
                       </div>
 
                       <div>
@@ -2652,7 +2919,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                     <thead className="bg-slate-50 text-xs font-semibold text-slate-600 border-b border-slate-200">
                       <tr>
                         <th className="px-6 py-4">Nama Kelompok & Usia</th>
-                        <th className="px-6 py-4">Wali Kelas</th>
+                        <th className="px-6 py-4">Wali Kelas & Akun Tertaut</th>
                         <th className="px-6 py-4">NUPTK / NGTY</th>
                         <th className="px-6 py-4 text-center">Jumlah Murid</th>
                         <th className="px-6 py-4 text-right">Aksi</th>
@@ -2662,13 +2929,35 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                       {state.kelas.length > 0 ? (
                         state.kelas.map((k, idx) => {
                           const count = state.siswa.filter(s => s.idKelas === k.id).length;
+                          const linkedUser = allUsersList.find(u =>
+                            (k.waliKelasUid && (
+                              u.uid === k.waliKelasUid ||
+                              (u.username && `temp_${u.username.toLowerCase()}` === k.waliKelasUid.toLowerCase())
+                            )) ||
+                            (k.waliKelasEmail && (u.email || "").toLowerCase() === k.waliKelasEmail.toLowerCase())
+                          );
                           return (
                             <tr key={k.id || `k-row-${idx}`} className="hover:bg-slate-50/70">
                               <td className="px-6 py-4">
                                 <strong className="text-slate-800 block font-medium">{k.namaKelas}</strong>
                                 <span className="text-[10px] text-slate-400">ID Kelas: {k.id}</span>
                               </td>
-                              <td className="px-6 py-4 text-slate-700 font-medium">{k.waliKelas}</td>
+                              <td className="px-6 py-4 text-slate-700 font-medium">
+                                <div>{k.waliKelas}</div>
+                                {linkedUser ? (
+                                  <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold">
+                                    Akun: {linkedUser.username ? `@${linkedUser.username}` : linkedUser.email}
+                                  </span>
+                                ) : (k.waliKelasEmail || k.waliKelasUid) ? (
+                                  <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold">
+                                    Akun: {k.waliKelasEmail || k.waliKelasUid}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-semibold">
+                                    Belum ditautkan ke akun
+                                  </span>
+                                )}
+                              </td>
                               <td className="px-6 py-4 text-slate-500 font-mono text-xs">{k.nuptkNgty || "-"}</td>
                               <td className="px-6 py-4 text-center">
                                 <span className="px-2.5 py-1 bg-slate-100 text-slate-700 rounded-full font-bold text-xs">{count} Siswa</span>
@@ -2678,7 +2967,13 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                                   <button
                                     onClick={() => {
                                       setEditingKelas(k);
-                                      setKelasForm({ namaKelas: k.namaKelas, waliKelas: k.waliKelas, nuptkNgty: k.nuptkNgty });
+                                      setKelasForm({
+                                        namaKelas: k.namaKelas,
+                                        waliKelas: k.waliKelas,
+                                        nuptkNgty: k.nuptkNgty,
+                                        waliKelasUid: k.waliKelasUid || "",
+                                        waliKelasEmail: k.waliKelasEmail || ""
+                                      });
                                       setShowAddKelas(true);
                                     }}
                                     className="text-slate-600 hover:text-emerald-600 p-1 rounded hover:bg-slate-100"
@@ -2735,27 +3030,50 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                       className="hidden"
                     />
                     <button
-                      onClick={() => fileInputRef.current?.click()}
-                      className="bg-emerald-100 hover:bg-emerald-200 text-emerald-700 px-3 py-2 rounded-lg text-sm font-semibold flex items-center gap-1 shadow-sm transition"
+                      onClick={() => {
+                        if (!isAdmin && visibleKelas.length === 0) {
+                          showToast("Akun Anda belum ditautkan ke kelas manapun. Hubungi Admin untuk menautkan kelas Anda.", "error");
+                          return;
+                        }
+                        fileInputRef.current?.click();
+                      }}
+                      disabled={!isAdmin && visibleKelas.length === 0}
+                      className="bg-emerald-100 hover:bg-emerald-200 text-emerald-700 px-3 py-2 rounded-lg text-sm font-semibold flex items-center gap-1 shadow-sm transition disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <Upload className="w-4 h-4" /> Import Excel
                     </button>
                   </div>
                   <button
                     onClick={() => {
+                      if (!isAdmin && visibleKelas.length === 0) {
+                        showToast("Akun Anda belum ditautkan ke kelas manapun. Hubungi Admin untuk menautkan kelas Anda.", "error");
+                        return;
+                      }
                       setEditingSiswa(null);
                       setSiswaForm({
                         namaSiswa: "", nisn: "", alamat: "", namaAyah: "", pekerjaanAyah: "", namaIbu: "", pekerjaanIbu: "",
-                        noHp: "", tglLahir: "", tempatLahir: "", jenisKelamin: "Laki-laki", anakKe: 1, tb: "100", bb: "15", agama: "Islam", idKelas: state.kelas[0]?.id || ""
+                        noHp: "", tglLahir: "", tempatLahir: "", jenisKelamin: "Laki-laki", anakKe: 1, tb: "100", bb: "15", agama: "Islam",
+                        idKelas: (selectedKelasFilter && visibleKelasIds.has(selectedKelasFilter)) ? selectedKelasFilter : (visibleKelas[0]?.id || "")
                       });
                       setShowAddSiswa(!showAddSiswa);
                     }}
-                    className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-1 shadow-sm transition"
+                    disabled={!isAdmin && visibleKelas.length === 0}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-1 shadow-sm transition disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Plus className="w-4 h-4" /> Registrasi Siswa Baru
                   </button>
                 </div>
               </div>
+
+              {!isAdmin && kelasLoaded && visibleKelas.length === 0 && (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-start gap-3 text-amber-800 shadow-sm">
+                  <ShieldAlert className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+                  <div className="text-xs leading-relaxed">
+                    <strong className="block text-sm text-amber-900 mb-0.5">Belum Ada Kelas yang Ditautkan ke Akun Anda</strong>
+                    Hubungi Admin Sekolah untuk menautkan akun Anda sebagai wali kelas di menu <strong>Data Kelas</strong> agar Anda dapat melihat dan mengelola data siswa kelas Anda.
+                  </div>
+                </div>
+              )}
 
               {/* REGISTER / EDIT SISWA FORM MODAL */}
               {showAddSiswa && (
@@ -2815,7 +3133,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                                 className="w-full text-sm border border-slate-200 px-3 py-2 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer"
                               >
                                 <option value="">-- Pilih Kelas --</option>
-                                {state.kelas.map(k => (
+                                {visibleKelas.map(k => (
                                   <option key={k.id} value={k.id}>{k.namaKelas}</option>
                                 ))}
                               </select>
@@ -3019,11 +3337,28 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                     />
                   </div>
 
-                  {currentUserProfile?.role === "guru" ? (
-                    <div className="text-xs bg-indigo-50 border border-indigo-150 px-3 py-2 rounded-lg text-indigo-700 font-semibold flex items-center gap-1.5 shadow-sm">
-                      <GraduationCap className="w-3.5 h-3.5" />
-                      Kelas Anda: {state.kelas.find(k => k.id === selectedKelasFilter)?.namaKelas || "KB KUSUMA"}
-                    </div>
+                  {!isAdmin ? (
+                    visibleKelas.length === 0 ? (
+                      <div className="text-xs bg-amber-50 border border-amber-200 px-3 py-2 rounded-lg text-amber-700 font-semibold flex items-center gap-1.5 shadow-sm">
+                        <ShieldAlert className="w-3.5 h-3.5" />
+                        Belum ada kelas ditautkan
+                      </div>
+                    ) : visibleKelas.length === 1 ? (
+                      <div className="text-xs bg-indigo-50 border border-indigo-150 px-3 py-2 rounded-lg text-indigo-700 font-semibold flex items-center gap-1.5 shadow-sm">
+                        <GraduationCap className="w-3.5 h-3.5" />
+                        Kelas Anda: {visibleKelas[0].namaKelas}
+                      </div>
+                    ) : (
+                      <select
+                        value={selectedKelasFilter}
+                        onChange={(e) => setSelectedKelasFilter(e.target.value)}
+                        className="text-xs border border-slate-200 px-3 py-2 rounded-lg bg-white font-medium shadow-sm transition focus:ring-1 focus:ring-indigo-500"
+                      >
+                        {visibleKelas.map((k, idx) => (
+                          <option key={k.id || `k-opt2-${idx}`} value={k.id}>{k.namaKelas}</option>
+                        ))}
+                      </select>
+                    )
                   ) : (
                     <select
                       value={selectedKelasFilter}
@@ -3039,7 +3374,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                 </div>
 
                 <div className="text-xs text-slate-500">
-                  Menampilkan <strong>{filteredSiswa.length}</strong> dari <strong>{state.siswa.length}</strong> total murid.
+                  Menampilkan <strong>{filteredSiswa.length}</strong> dari <strong>{visibleSiswa.length}</strong> total murid.
                 </div>
               </div>
 
@@ -3129,7 +3464,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                   </button>
                   <button
                     onClick={() => {
-                      setTpForm({ idKategori: state.kategoriIntrakurikuler[0]?.id || "KAT-01", deskripsi: "", idKelas: selectedKelasFilterIntra || state.kelas[0]?.id || "", aktivitasMetode: "" });
+                      setTpForm({ idKategori: state.kategoriIntrakurikuler[0]?.id || "KAT-01", deskripsi: "", idKelas: selectedKelasFilterIntra || visibleKelas[0]?.id || "", aktivitasMetode: "" });
                       setEditingTp(null);
                       setShowAddTp(true);
                     }}
@@ -3143,10 +3478,10 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
               {/* CLASS FILTER SECTION */}
               <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center gap-3">
                 <span className="text-xs font-semibold text-slate-600">Filter Kelompok Kelas:</span>
-                {currentUserProfile?.role === "guru" ? (
+                {!isAdmin && visibleKelas.length <= 1 ? (
                   <div className="text-xs bg-emerald-50 border border-emerald-150 px-3 py-2 rounded-lg text-emerald-700 font-semibold flex items-center gap-1.5 shadow-sm">
                     <GraduationCap className="w-3.5 h-3.5" />
-                    Kelas Anda: {state.kelas.find(k => k.id === selectedKelasFilterIntra)?.namaKelas || "KB KUSUMA"}
+                    Kelas Anda: {visibleKelas[0]?.namaKelas || "Belum ada kelas ditautkan"}
                   </div>
                 ) : (
                   <select
@@ -3154,7 +3489,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                     onChange={(e) => setSelectedKelasFilterIntra(e.target.value)}
                     className="text-xs border border-slate-200 px-3 py-2 rounded-lg bg-white font-medium"
                   >
-                    {state.kelas.map((k, idx) => (
+                    {visibleKelas.map((k, idx) => (
                       <option key={k.id || `k-opt3-${idx}`} value={k.id}>{k.namaKelas}</option>
                     ))}
                   </select>
@@ -3166,7 +3501,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
 
               {/* LIST BY CATEGORIES */}
               {state.kategoriIntrakurikuler.map((kat, katIdx) => {
-                const classTps = state.tujuanPembelajaran.filter(tp => tp.idKategori === kat.id && tp.idKelas === selectedKelasFilterIntra);
+                const classTps = visibleTps.filter(tp => tp.idKategori === kat.id && tp.idKelas === selectedKelasFilterIntra);
                 return (
                   <div key={kat.id || `kat-list-${katIdx}`} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
                     <div className="bg-slate-50 border-b border-slate-200 px-5 py-3 flex justify-between items-center">
@@ -3278,7 +3613,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                   </button>
                   <button
                     onClick={() => {
-                      setSubForm({ namaSubdimensi: "", idKelas: selectedKelasFilterKokuri || state.kelas[0]?.id || "", descBerkembang: "", descCakap: "", descMahir: "", capaian: {} });
+                      setSubForm({ namaSubdimensi: "", idKelas: selectedKelasFilterKokuri || visibleKelas[0]?.id || "", descBerkembang: "", descCakap: "", descMahir: "", capaian: {} });
                       setEditingSub(null);
                       setShowAddSub(true);
                     }}
@@ -3292,10 +3627,10 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
               {/* CLASS SEGREGATOR */}
               <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center gap-3">
                 <span className="text-xs font-semibold text-slate-600">Filter Kelompok Kelas:</span>
-                {currentUserProfile?.role === "guru" ? (
+                {!isAdmin && visibleKelas.length <= 1 ? (
                   <div className="text-xs bg-indigo-50 border border-indigo-150 px-3 py-2 rounded-lg text-indigo-700 font-semibold flex items-center gap-1.5 shadow-sm">
                     <GraduationCap className="w-3.5 h-3.5" />
-                    Kelas Anda: {state.kelas.find(k => k.id === selectedKelasFilterKokuri)?.namaKelas || "KB KUSUMA"}
+                    Kelas Anda: {visibleKelas[0]?.namaKelas || "Belum ada kelas ditautkan"}
                   </div>
                 ) : (
                   <select
@@ -3303,7 +3638,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                     onChange={(e) => setSelectedKelasFilterKokuri(e.target.value)}
                     className="text-xs border border-slate-200 px-3 py-2 rounded-lg bg-white font-medium"
                   >
-                    {state.kelas.map((k, idx) => (
+                    {visibleKelas.map((k, idx) => (
                       <option key={k.id || `k-opt5-${idx}`} value={k.id}>{k.namaKelas}</option>
                     ))}
                   </select>
@@ -3324,9 +3659,9 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                 </div>
 
                 <div className="p-5">
-                  {state.subdimensiKokurikuler.filter(s => s.idKelas === selectedKelasFilterKokuri).length > 0 ? (
+                  {visibleSubs.filter(s => s.idKelas === selectedKelasFilterKokuri).length > 0 ? (
                     <div className="space-y-4">
-                      {state.subdimensiKokurikuler
+                      {visibleSubs
                         .filter(s => s.idKelas === selectedKelasFilterKokuri)
                         .map((sub, idx) => (
                           <div key={sub.id || `sub-div-${idx}`} className="flex justify-between items-start gap-4 p-4 border border-slate-150 rounded-xl bg-white shadow-sm hover:shadow-md transition-shadow">
@@ -3420,12 +3755,17 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {currentUserProfile?.role === "guru" ? (
+                    {!isAdmin && visibleKelas.length === 0 ? (
+                      <div className="bg-amber-50 p-4 rounded-xl border border-amber-200 shadow-sm flex items-center gap-2 text-amber-800 text-xs font-semibold">
+                        <ShieldAlert className="w-4 h-4 text-amber-600 flex-shrink-0" />
+                        <span>Akun Anda belum ditautkan ke kelas manapun. Hubungi Admin di Data Kelas.</span>
+                      </div>
+                    ) : !isAdmin && visibleKelas.length === 1 ? (
                       <div className="bg-indigo-50/50 p-4 rounded-xl border border-indigo-100 shadow-sm flex flex-col gap-1.5 justify-center">
                         <span className="text-[10px] font-bold text-indigo-500 uppercase tracking-wider">Kelas yang Diampu</span>
                         <div className="text-sm font-extrabold text-indigo-900 flex items-center gap-1.5">
                           <GraduationCap className="w-4 h-4 text-indigo-600" />
-                          {state.kelas.find(k => k.id === selectedKelasFilterIntra)?.namaKelas || "KB KUSUMA"}
+                          {visibleKelas[0].namaKelas}
                         </div>
                       </div>
                     ) : (
@@ -3439,8 +3779,8 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                           }}
                           className="text-xs border border-slate-200 px-3 py-2 rounded-lg bg-white font-medium focus:outline-indigo-600"
                         >
-                          <option value="">-- Pilih Kelas --</option>
-                          {state.kelas.map((k, idx) => (
+                          {isAdmin && <option value="">-- Pilih Kelas --</option>}
+                          {visibleKelas.map((k, idx) => (
                             <option key={k.id || `k-opt7-${idx}`} value={k.id}>{k.namaKelas}</option>
                           ))}
                         </select>
@@ -3456,7 +3796,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                         disabled={!selectedKelasFilterIntra}
                       >
                         <option value="">-- Pilih Siswa --</option>
-                        {state.siswa.filter(s => s.idKelas === selectedKelasFilterIntra).map((s, idx) => (
+                        {visibleSiswa.filter(s => s.idKelas === selectedKelasFilterIntra).map((s, idx) => (
                           <option key={s.id || `s-opt-i-${idx}`} value={s.id}>{s.namaSiswa}</option>
                         ))}
                       </select>
@@ -3467,9 +3807,9 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                   {selectedSiswaIdIntra ? (
                     <div className="space-y-4">
                       {(() => {
-                        const s = state.siswa.find(siswa => siswa.id === selectedSiswaIdIntra);
+                        const s = visibleSiswa.find(siswa => siswa.id === selectedSiswaIdIntra);
                         if (!s) return null;
-                        const classTps = state.tujuanPembelajaran.filter(tp => tp.idKelas === selectedKelasFilterIntra);
+                        const classTps = visibleTps.filter(tp => tp.idKelas === selectedKelasFilterIntra);
 
                         // Determine the first category that actually has TP data for this selected class
                         const firstKatWithTps = state.kategoriIntrakurikuler.find(kat => classTps.some(tp => tp.idKategori === kat.id));
@@ -3675,12 +4015,17 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {currentUserProfile?.role === "guru" ? (
+                    {!isAdmin && visibleKelas.length === 0 ? (
+                      <div className="bg-amber-50 p-4 rounded-xl border border-amber-200 shadow-sm flex items-center gap-2 text-amber-800 text-xs font-semibold">
+                        <ShieldAlert className="w-4 h-4 text-amber-600 flex-shrink-0" />
+                        <span>Akun Anda belum ditautkan ke kelas manapun. Hubungi Admin di Data Kelas.</span>
+                      </div>
+                    ) : !isAdmin && visibleKelas.length === 1 ? (
                       <div className="bg-indigo-50/50 p-4 rounded-xl border border-indigo-100 shadow-sm flex flex-col gap-1.5 justify-center">
                         <span className="text-[10px] font-bold text-indigo-500 uppercase tracking-wider">Kelas yang Diampu</span>
                         <div className="text-sm font-extrabold text-indigo-900 flex items-center gap-1.5">
                           <GraduationCap className="w-4 h-4 text-indigo-600" />
-                          {state.kelas.find(k => k.id === selectedKelasFilterKokuri)?.namaKelas || "KB KUSUMA"}
+                          {visibleKelas[0].namaKelas}
                         </div>
                       </div>
                     ) : (
@@ -3694,8 +4039,8 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                           }}
                           className="text-xs border border-slate-200 px-3 py-2 rounded-lg bg-white font-medium focus:outline-indigo-600"
                         >
-                          <option value="">-- Pilih Kelas --</option>
-                          {state.kelas.map((k, idx) => (
+                          {isAdmin && <option value="">-- Pilih Kelas --</option>}
+                          {visibleKelas.map((k, idx) => (
                             <option key={k.id || `k-opt8-${idx}`} value={k.id}>{k.namaKelas}</option>
                           ))}
                         </select>
@@ -3711,7 +4056,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                         disabled={!selectedKelasFilterKokuri}
                       >
                         <option value="">-- Pilih Siswa --</option>
-                        {state.siswa.filter(s => s.idKelas === selectedKelasFilterKokuri).map((s, idx) => (
+                        {visibleSiswa.filter(s => s.idKelas === selectedKelasFilterKokuri).map((s, idx) => (
                           <option key={s.id || `s-opt-k-${idx}`} value={s.id}>{s.namaSiswa}</option>
                         ))}
                       </select>
@@ -3721,9 +4066,9 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                   {selectedSiswaIdKokuri ? (
                     <div className="space-y-4">
                       {(() => {
-                        const s = state.siswa.find(siswa => siswa.id === selectedSiswaIdKokuri);
+                        const s = visibleSiswa.find(siswa => siswa.id === selectedSiswaIdKokuri);
                         if (!s) return null;
-                        const classSubs = state.subdimensiKokurikuler.filter(sub => sub.idKelas === selectedKelasFilterKokuri);
+                        const classSubs = visibleSubs.filter(sub => sub.idKelas === selectedKelasFilterKokuri);
                         return (
                           <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-sm space-y-6 font-sans">
                             <div className="flex justify-between items-center border-b border-slate-100 pb-3">
@@ -3892,12 +4237,17 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {currentUserProfile?.role === "guru" ? (
+                    {!isAdmin && visibleKelas.length === 0 ? (
+                      <div className="bg-amber-50 p-4 rounded-xl border border-amber-200 shadow-sm flex items-center gap-2 text-amber-800 text-xs font-semibold">
+                        <ShieldAlert className="w-4 h-4 text-amber-600 flex-shrink-0" />
+                        <span>Akun Anda belum ditautkan ke kelas manapun. Hubungi Admin di Data Kelas.</span>
+                      </div>
+                    ) : !isAdmin && visibleKelas.length === 1 ? (
                       <div className="bg-indigo-50/50 p-4 rounded-xl border border-indigo-100 shadow-sm flex flex-col gap-1.5 justify-center">
                         <span className="text-[10px] font-bold text-indigo-500 uppercase tracking-wider">Kelas yang Diampu</span>
                         <div className="text-sm font-extrabold text-indigo-900 flex items-center gap-1.5">
                           <GraduationCap className="w-4 h-4 text-indigo-600" />
-                          {state.kelas.find(k => k.id === selectedKelasFilter)?.namaKelas || "KB KUSUMA"}
+                          {visibleKelas[0].namaKelas}
                         </div>
                       </div>
                     ) : (
@@ -3911,8 +4261,8 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                           }}
                           className="text-xs border border-slate-200 px-3 py-2 rounded-lg bg-white font-medium focus:outline-indigo-600"
                         >
-                          <option value="">-- Pilih Kelas --</option>
-                          {state.kelas.map((k, idx) => (
+                          {isAdmin && <option value="">-- Pilih Kelas --</option>}
+                          {visibleKelas.map((k, idx) => (
                             <option key={k.id || `k-opt9-${idx}`} value={k.id}>{k.namaKelas}</option>
                           ))}
                         </select>
@@ -3928,7 +4278,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                         disabled={!selectedKelasFilter}
                       >
                         <option value="">-- Pilih Siswa --</option>
-                        {state.siswa.filter(s => s.idKelas === selectedKelasFilter).map((s, idx) => (
+                        {visibleSiswa.filter(s => s.idKelas === selectedKelasFilter).map((s, idx) => (
                           <option key={s.id || `s-opt-c-${idx}`} value={s.id}>{s.namaSiswa}</option>
                         ))}
                       </select>
@@ -3939,7 +4289,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                   {selectedSiswaIdCatatan ? (
                     <div className="space-y-4">
                       {(() => {
-                        const s = state.siswa.find(siswa => siswa.id === selectedSiswaIdCatatan);
+                        const s = visibleSiswa.find(siswa => siswa.id === selectedSiswaIdCatatan);
                         if (!s) return null;
                         const noteText = state.catatanAnak.find(c => c.idSiswa === s.id)?.catatan || "";
                         const matchesGenerating = generatingAi === s.id;
@@ -4046,10 +4396,15 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                       <p className="text-xs text-neutral-400 font-sans">Isi jumlah hari ketidakhadiran murid dalam satu semester (Sakit, Ijin, Tanpa Keterangan).</p>
                     </div>
 
-                    {currentUserProfile?.role === "guru" ? (
+                    {!isAdmin && visibleKelas.length === 0 ? (
+                      <div className="bg-amber-50 border border-amber-200 px-3 py-2 rounded-lg text-amber-800 font-semibold text-xs flex items-center gap-1.5 shadow-sm">
+                        <ShieldAlert className="w-3.5 h-3.5 text-amber-600" />
+                        Akun Anda belum ditautkan ke kelas manapun
+                      </div>
+                    ) : !isAdmin && visibleKelas.length === 1 ? (
                       <div className="bg-indigo-50 border border-indigo-150 px-3 py-2 rounded-lg text-indigo-700 font-semibold flex items-center gap-1.5 shadow-sm">
                         <GraduationCap className="w-3.5 h-3.5" />
-                        Kelas Anda: {state.kelas.find(k => k.id === selectedKelasFilterKehadiran)?.namaKelas || "KB KUSUMA"}
+                        Kelas Anda: {visibleKelas[0].namaKelas}
                       </div>
                     ) : (
                       <div className="bg-white px-3 py-2 rounded-xl border border-slate-200 shadow-sm flex items-center gap-2">
@@ -4061,8 +4416,8 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                           }}
                           className="text-xs border border-slate-250 px-2 py-1.5 rounded-lg bg-white font-medium focus:outline-indigo-600 cursor-pointer"
                         >
-                          <option value="">-- Pilih Kelas --</option>
-                          {state.kelas.map((k, idx) => (
+                          {isAdmin && <option value="">-- Pilih Kelas --</option>}
+                          {visibleKelas.map((k, idx) => (
                             <option key={k.id || `k-opt10-${idx}`} value={k.id}>{k.namaKelas}</option>
                           ))}
                         </select>
@@ -4073,8 +4428,8 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                   {selectedKelasFilterKehadiran ? (
                     <div className="space-y-4">
                       {(() => {
-                        const classStudents = state.siswa.filter(s => s.idKelas === selectedKelasFilterKehadiran);
-                        const kObj = state.kelas.find(k => k.id === selectedKelasFilterKehadiran);
+                        const classStudents = visibleSiswa.filter(s => s.idKelas === selectedKelasFilterKehadiran);
+                        const kObj = visibleKelas.find(k => k.id === selectedKelasFilterKehadiran);
 
                         if (classStudents.length === 0) {
                           return (
@@ -4221,7 +4576,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                       value={printKelasId}
                       onChange={(e) => {
                         setPrintKelasId(e.target.value);
-                        const listSiswa = state.siswa.filter(s => s.idKelas === e.target.value);
+                        const listSiswa = visibleSiswa.filter(s => s.idKelas === e.target.value);
                         if (listSiswa.length > 0) {
                           setPrintSiswaId(listSiswa[0].id);
                         } else {
@@ -4231,7 +4586,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                       className="w-full text-xs border border-slate-200 px-3 py-2 rounded-lg bg-white"
                     >
                       <option value="">-- Pilih Kelas --</option>
-                      {state.kelas.map((k, idx) => (
+                      {visibleKelas.map((k, idx) => (
                         <option key={k.id || `k-opt11-${idx}`} value={k.id}>{k.namaKelas}</option>
                       ))}
                     </select>
@@ -4246,7 +4601,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                       disabled={!printKelasId}
                     >
                       <option value="">-- Hubungkan Siswa --</option>
-                      {state.siswa.filter(s => s.idKelas === printKelasId).map((s, idx) => (
+                      {visibleSiswa.filter(s => s.idKelas === printKelasId).map((s, idx) => (
                         <option key={s.id || `s-opt-${idx}`} value={s.id}>{s.namaSiswa}</option>
                       ))}
                     </select>
@@ -4274,7 +4629,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                 (() => {
                   const printCityRaw = (state.dataSekolah?.alamat || "").match(/(Demak|Semarang|Jepara|Kudus|Mijen)/i)?.[0] || "Demak";
                   const printCity = printCityRaw.charAt(0).toUpperCase() + printCityRaw.slice(1);
-                  const activeTps = state.tujuanPembelajaran.filter(tp => tp.idKelas === printSiswa.idKelas);
+                  const activeTps = visibleTps.filter(tp => tp.idKelas === printSiswa.idKelas);
 
                   const renderPageHeader = (pageNo: number) => {
                     return (
@@ -4684,8 +5039,8 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-400 text-slate-900 font-bold bg-white">
-                                    {state.subdimensiKokurikuler.filter(sub => sub.idKelas === printSiswa.idKelas).length > 0 ? (
-                                      state.subdimensiKokurikuler
+                                    {visibleSubs.filter(sub => sub.idKelas === printSiswa.idKelas).length > 0 ? (
+                                      visibleSubs
                                         .filter(sub => sub.idKelas === printSiswa.idKelas)
                                         .map((sub) => {
                                           const assessment = state.nilaiKokurikuler.find(n => n.idSiswa === printSiswa.id && n.idSubdimensi === sub.id);
@@ -5206,12 +5561,34 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                           <th className="py-2.5 px-3">Username (Nama Pengguna)</th>
                           <th className="py-2.5 px-3">Kata Sandi</th>
                           <th className="py-2.5 px-3">Peran Saat Ini</th>
+                          <th className="py-2.5 px-3">Kelas Diampu</th>
                           <th className="py-2.5 px-3 text-right">Tindakan</th>
                         </tr>
                       </thead>
                       <tbody>
                         {allUsersList.filter(u => u.username !== "admin_anchor" && u.email !== "admin_anchor").length > 0 ? (
-                          allUsersList.filter(u => u.username !== "admin_anchor" && u.email !== "admin_anchor").map((usr, usrIdx) => (
+                          allUsersList.filter(u => u.username !== "admin_anchor" && u.email !== "admin_anchor").map((usr, usrIdx) => {
+                            const usrEmail = (usr.email || "").trim().toLowerCase();
+                            const usrNama = (usr.nama || "").trim().toLowerCase();
+                            const usrUsername = (usr.username || "").trim().toLowerCase();
+                            const assignedClasses = state.kelas.filter(k => {
+                              const eUid = (k.waliKelasUid || "").trim();
+                              const eEmail = (k.waliKelasEmail || "").trim().toLowerCase();
+                              if (eUid || eEmail) {
+                                return (
+                                  (Boolean(usr.uid) && eUid === usr.uid) ||
+                                  (Boolean(usrUsername) && eUid === `temp_${usrUsername}`) ||
+                                  (Boolean(usrEmail) && eEmail === usrEmail)
+                                );
+                              }
+                              const wk = (k.waliKelas || "").trim().toLowerCase();
+                              if (!wk) return false;
+                              const matchName = Boolean(usrNama) && (wk === usrNama || (usrNama.length >= 3 && wk.includes(usrNama)) || (wk.length >= 3 && usrNama.includes(wk)));
+                              const matchUname = Boolean(usrUsername) && (wk === usrUsername || (usrUsername.length >= 3 && wk.includes(usrUsername)));
+                              return matchName || matchUname;
+                            });
+
+                            return (
                             <tr key={usr.uid || `user-${usrIdx}`} className="border-b border-slate-50 hover:bg-slate-50/50">
                               <td className="py-3 px-3 font-semibold text-slate-700">{usr.nama}</td>
                               <td className="py-3 px-3 text-slate-500 font-mono">{usr.username || (usr.email ? usr.email.split("@")[0] : "") || "—"}</td>
@@ -5226,6 +5603,25 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                                 }`}>
                                   {(usr.role || "guru").toUpperCase()}
                                 </span>
+                              </td>
+                              <td className="py-3 px-3">
+                                {usr.role === "admin" ? (
+                                  <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-purple-50 text-purple-700 border border-purple-100">
+                                    Semua Kelas (Admin)
+                                  </span>
+                                ) : assignedClasses.length > 0 ? (
+                                  <div className="flex flex-wrap gap-1">
+                                    {assignedClasses.map(cls => (
+                                      <span key={cls.id} className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                        {cls.namaKelas}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                                    Belum Ditautkan
+                                  </span>
+                                )}
                               </td>
                               <td className="py-3 px-3 text-right">
                                 <div className="flex items-center justify-end gap-1.5">
@@ -5269,10 +5665,11 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                                 </div>
                               </td>
                             </tr>
-                          ))
+                            );
+                          })
                         ) : (
                           <tr key="empty-users">
-                            <td colSpan={5} className="text-center py-6 text-slate-400 italic">Memuat daftar pengguna...</td>
+                            <td colSpan={6} className="text-center py-6 text-slate-400 italic">Memuat daftar pengguna...</td>
                           </tr>
                         )}
                       </tbody>

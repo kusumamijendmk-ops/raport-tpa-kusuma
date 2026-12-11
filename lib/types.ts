@@ -3,6 +3,8 @@ export interface Kelas {
   namaKelas: string;
   waliKelas: string;
   nuptkNgty: string;
+  waliKelasUid?: string;
+  waliKelasEmail?: string;
 }
 
 export interface Siswa {

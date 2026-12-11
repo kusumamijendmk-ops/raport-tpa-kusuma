@@ -20,7 +20,9 @@
         "id": { "type": "string", "description": "ID unik kelas" },
         "namaKelas": { "type": "string", "description": "Nama kelompok kelas" },
         "waliKelas": { "type": "string", "description": "Nama pendidik / wali kelas" },
-        "nuptkNgty": { "type": "string", "description": "NUPTK / No Pegawai wali kelas" }
+        "nuptkNgty": { "type": "string", "description": "NUPTK / No Pegawai wali kelas" },
+        "waliKelasUid": { "type": "string", "description": "UID akun guru wali kelas" },
+        "waliKelasEmail": { "type": "string", "description": "Email akun guru wali kelas" }
       },
       "required": ["id", "namaKelas"]
     },
