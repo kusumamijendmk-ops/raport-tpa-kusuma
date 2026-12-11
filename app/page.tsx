@@ -43,8 +43,23 @@ const quillModules = {
 const quillFormats = [
   'header',
   'bold', 'italic', 'underline',
-  'list', 'bullet',
+  'list',
 ];
+
+function sanitizeForFirestore<T extends Record<string, any>>(obj: T): T {
+  const out: Record<string, any> = {};
+  for (const key of Object.keys(obj)) {
+    const val = obj[key];
+    if (val !== undefined) {
+      if (val !== null && typeof val === "object" && !Array.isArray(val) && Object.getPrototypeOf(val) === Object.prototype) {
+        out[key] = sanitizeForFirestore(val);
+      } else {
+        out[key] = val;
+      }
+    }
+  }
+  return out as T;
+}
 
 const formatIndonesianDate = (dateStr: string): string => {
   if (!dateStr) return "19 Desember 2025";
@@ -114,6 +129,8 @@ export default function RaportPAUD() {
   const isAdmin = currentUserProfile?.role === "admin" || 
                   currentUser?.email === "kusumamijen.dmk@gmail.com" || 
                   currentUser?.email === "admin@paud.local";
+  const currentUid = currentUser?.uid || null;
+  const currentRole = currentUserProfile?.role || null;
 
   const [activeTab, setActiveTab] = useState<string>("dashboard"); 
   const [isSidebarOpenOnMobile, setIsSidebarOpenOnMobile] = useState<boolean>(false);
@@ -139,6 +156,8 @@ export default function RaportPAUD() {
   const [selectedSiswaIdKehadiran, setSelectedSiswaIdKehadiran] = useState<string>("");
   const [selectedSiswaIdCatatan, setSelectedSiswaIdCatatan] = useState<string>("");
   const [sourceYearImport, setSourceYearImport] = useState<string>("");
+  const [importingPrevData, setImportingPrevData] = useState<boolean>(false);
+  const [thAjaranDraft, setThAjaranDraft] = useState<string>("2025/2026");
 
   // Modals / Input toggles
   const [showAddSiswa, setShowAddSiswa] = useState(false);
@@ -243,6 +262,9 @@ export default function RaportPAUD() {
           let profileData: UserProfile;
           if (snap.exists()) {
             profileData = snap.data() as UserProfile;
+            if (role === "admin" && profileData.role !== "admin") {
+              profileData = { ...profileData, role: "admin" };
+            }
             setCurrentUserProfile(profileData);
           } else {
             // Check if there is a pre-created temporary account under this email in /users
@@ -314,14 +336,10 @@ export default function RaportPAUD() {
       
       const gK = state.kelas.find(k => {
         const wk = (k.waliKelas || "").trim().toLowerCase();
-        return wk && (
-          wk === profileName || 
-          wk.includes(profileName) || 
-          profileName.includes(wk) || 
-          wk === profileUsername || 
-          wk.includes(profileUsername) || 
-          profileUsername.includes(wk)
-        );
+        if (!wk) return false;
+        const matchName = Boolean(profileName) && (wk === profileName || wk.includes(profileName) || profileName.includes(wk));
+        const matchUsername = Boolean(profileUsername) && (wk === profileUsername || wk.includes(profileUsername) || profileUsername.includes(wk));
+        return matchName || matchUsername;
       }) || state.kelas[0];
       
       if (gK) {
@@ -334,13 +352,20 @@ export default function RaportPAUD() {
     }
   }, [state.kelas, currentUserProfile]);
 
+  // Keep draft Tahun Pelajaran synchronized with Firestore dataSekolah
+  useEffect(() => {
+    if (state.dataSekolah?.thAjaran) {
+      setThAjaranDraft(state.dataSekolah.thAjaran);
+    }
+  }, [state.dataSekolah?.thAjaran]);
+
   // --- YEAR AND SEMESTER UTILITY HELPERS ---
   const getNormYear = () => {
-    return (state.dataSekolah?.thAjaran || "2025/2026").replace(/\//g, "_").replace(/\s+/g, "_");
+    return (state.dataSekolah?.thAjaran || "2025/2026").trim().replace(/\//g, "_").replace(/\s+/g, "_");
   };
 
   const getNormSem = () => {
-    return (state.dataSekolah?.semester || "2 (Genap)").replace(/\//g, "_").replace(/\s+/g, "_");
+    return (state.dataSekolah?.semester || "2 (Genap)").trim().replace(/\//g, "_").replace(/\s+/g, "_");
   };
 
   // Helper references to clean up path creation
@@ -356,10 +381,10 @@ export default function RaportPAUD() {
 
   // 2a. Real-time Firestore synchronized listeners (Global configurations)
   useEffect(() => {
-    if (!currentUser || !currentUserProfile) return;
+    if (!currentUid || !currentRole) return;
 
     let unsubscribeUsers = () => {};
-    if (currentUserProfile?.role === "admin") {
+    if (isAdmin) {
       unsubscribeUsers = onSnapshot(collection(db, "users"), (snapshot) => {
         const uList: UserProfile[] = [];
         snapshot.forEach((doc) => {
@@ -375,7 +400,7 @@ export default function RaportPAUD() {
       const items: KategoriIntrakurikuler[] = [];
       snap.forEach((doc) => items.push(doc.data() as KategoriIntrakurikuler));
       
-      if (items.length === 0 && !snap.metadata.fromCache && currentUserProfile?.role === "admin") {
+      if (items.length === 0 && !snap.metadata.fromCache && isAdmin) {
         for (const kat of initialKategoriIntrakurikuler) {
           await setDoc(doc(db, "kategoriIntrakurikuler", kat.id), kat);
         }
@@ -388,9 +413,6 @@ export default function RaportPAUD() {
       const items: LabelP5[] = [];
       snap.forEach((doc) => items.push(doc.data() as LabelP5));
       
-      const isAdminByEmail = currentUser?.email === "kusumamijen.dmk@gmail.com" || currentUser?.email === "admin@paud.local";
-      const isAdmin = currentUserProfile?.role === "admin" || isAdminByEmail;
-
       if (items.length === 0 && !snap.metadata.fromCache && isAdmin) {
         const defaultLabels = [
           { id: "L-01", namaLabel: "Berkembang", order: 1 },
@@ -422,7 +444,9 @@ export default function RaportPAUD() {
       });
       if (!ds.namaSekolah) {
         ds = seedData.dataSekolah;
-        setDoc(doc(db, "dataSekolah", "default"), seedData.dataSekolah).catch(e => console.error(e));
+        if (isAdmin) {
+          setDoc(doc(db, "dataSekolah", "default"), sanitizeForFirestore(seedData.dataSekolah)).catch(e => console.error(e));
+        }
       }
       setState(prev => ({ ...prev, dataSekolah: ds }));
     }, (error) => handleFirestoreError(error, OperationType.LIST, "dataSekolah"));
@@ -433,15 +457,18 @@ export default function RaportPAUD() {
       unmLabelP5();
       unmDataSekolah();
     };
-  }, [currentUser, currentUserProfile]);
+  }, [currentUid, currentRole, isAdmin]);
 
   // 2b. Listen to yearly-scoped and semester-scoped data collections
   useEffect(() => {
-    if (!currentUser || !currentUserProfile) return;
+    if (!currentUid || !currentRole) return;
     
-    const thAjaran = state.dataSekolah.thAjaran;
-    const semester = state.dataSekolah.semester;
-    if (!thAjaran) return;
+    const thAjaran = (state.dataSekolah.thAjaran || "").trim();
+    const semester = (state.dataSekolah.semester || "").trim();
+    if (!thAjaran) {
+      setDbLoading(false);
+      return;
+    }
 
     const normYear = thAjaran.replace(/\//g, "_").replace(/\s+/g, "_");
     const normSem = (semester || "2_Genap").replace(/\//g, "_").replace(/\s+/g, "_");
@@ -553,54 +580,51 @@ export default function RaportPAUD() {
       unmCatatan();
       unmKehadiran();
     };
-  }, [currentUser, currentUserProfile, state.dataSekolah.thAjaran, state.dataSekolah.semester]);
+  }, [currentUid, currentRole, state.dataSekolah.thAjaran, state.dataSekolah.semester]);
 
   // Seeding Template data to initial empty firestore DB
   const handleSeedDatabase = async () => {
-    if (!currentUserProfile || currentUserProfile.role !== "admin") {
-      alert("Hanya Admin yang dapat menginisialisasi database template!");
-      return;
-    }
-    if (!confirm("Apakah Anda yakin ingin mengisi database kosong ini dengan data contoh template Kurikulum Merdeka PAUD? Ini akan mempercepat proses uji coba.")) {
+    if (!isAdmin) {
+      showToast("Hanya Admin yang dapat menginisialisasi database template!", "error");
       return;
     }
 
     setDbLoading(true);
     try {
-      await setDoc(doc(db, "dataSekolah", "default"), seedData.dataSekolah);
+      await setDoc(doc(db, "dataSekolah", "default"), sanitizeForFirestore(seedData.dataSekolah));
 
       for (const k of seedData.kelas) {
-        await setDoc(getKelasRef(k.id), k);
+        await setDoc(getKelasRef(k.id), sanitizeForFirestore(k));
       }
       for (const s of seedData.siswa) {
-        await setDoc(getSiswaRef(s.id), s);
+        await setDoc(getSiswaRef(s.id), sanitizeForFirestore(s));
       }
       for (const tp of seedData.tujuanPembelajaran) {
-        await setDoc(getTpRef(tp.id), tp);
+        await setDoc(getTpRef(tp.id), sanitizeForFirestore(tp));
       }
       for (const sub of seedData.subdimensiKokurikuler) {
-        await setDoc(getSubdimensiRef(sub.id), sub);
+        await setDoc(getSubdimensiRef(sub.id), sanitizeForFirestore(sub));
       }
       for (const ni of seedData.nilaiIntrakurikuler) {
-        await setDoc(getNilaiIntraRef(ni.idSiswa, ni.idTp), ni);
+        await setDoc(getNilaiIntraRef(ni.idSiswa, ni.idTp), sanitizeForFirestore(ni));
       }
       for (const nk of seedData.nilaiKokurikuler) {
-        await setDoc(getNilaiKokuriRef(nk.idSiswa, nk.idSubdimensi), nk);
+        await setDoc(getNilaiKokuriRef(nk.idSiswa, nk.idSubdimensi), sanitizeForFirestore(nk));
       }
       for (const kat of seedData.kategoriIntrakurikuler) {
-        await setDoc(doc(db, "kategoriIntrakurikuler", kat.id), kat);
+        await setDoc(doc(db, "kategoriIntrakurikuler", kat.id), sanitizeForFirestore(kat));
       }
       for (const c of seedData.catatanAnak) {
-        await setDoc(getCatatanRef(c.idSiswa), c);
+        await setDoc(getCatatanRef(c.idSiswa), sanitizeForFirestore(c));
       }
       for (const kh of seedData.kehadiran) {
-        await setDoc(getKehadiranRef(kh.idSiswa), kh);
+        await setDoc(getKehadiranRef(kh.idSiswa), sanitizeForFirestore(kh));
       }
 
-      alert("Inisialisasi database template sukses!");
+      showToast("Inisialisasi database template sukses!", "success");
     } catch (err) {
       console.error(err);
-      alert("Gagal melakukan semai template database: " + (err instanceof Error ? err.message : String(err)));
+      showToast("Gagal melakukan semai template database: " + (err instanceof Error ? err.message : String(err)), "error");
     } finally {
       setDbLoading(false);
     }
@@ -720,7 +744,7 @@ export default function RaportPAUD() {
 
   const handleCreateTeacherAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (currentUserProfile?.role !== "admin") {
+    if (!isAdmin) {
       showToast("Akses Ditolak: Hanya Admin yang dapat menambahkan akun baru!", "error");
       return;
     }
@@ -825,15 +849,15 @@ export default function RaportPAUD() {
     e.preventDefault();
     if (!kelasForm.namaKelas) return;
 
-    if (currentUserProfile?.role !== "admin") {
-      alert("Akses Ditolak: Hanya Admin yang dapat mengelola data Kelas!");
+    if (!isAdmin) {
+      showToast("Akses Ditolak: Hanya Admin yang dapat mengelola data Kelas!", "error");
       return;
     }
 
     try {
       if (editingKelas) {
         const docRef = getKelasRef(editingKelas.id);
-        await setDoc(docRef, { ...editingKelas, ...kelasForm });
+        await setDoc(docRef, sanitizeForFirestore({ ...editingKelas, ...kelasForm }));
         setEditingKelas(null);
       } else {
         const id = "K-" + Date.now();
@@ -844,7 +868,7 @@ export default function RaportPAUD() {
           waliKelas: kelasForm.waliKelas,
           nuptkNgty: kelasForm.nuptkNgty
         };
-        await setDoc(docRef, newK);
+        await setDoc(docRef, sanitizeForFirestore(newK));
       }
       setKelasForm({ namaKelas: "", waliKelas: "", nuptkNgty: "" });
       setShowAddKelas(false);
@@ -854,7 +878,7 @@ export default function RaportPAUD() {
   };
 
   const handleDeleteKelas = async (id: string) => {
-    if (currentUserProfile?.role !== "admin") {
+    if (!isAdmin) {
       showToast("Akses Ditolak: Hanya Admin yang dapat menghapus data Kelas!", "error");
       return;
     }
@@ -985,7 +1009,7 @@ export default function RaportPAUD() {
         };
 
         const docRef = getSiswaRef(newId);
-        await setDoc(docRef, newS);
+        await setDoc(docRef, sanitizeForFirestore(newS));
 
         if (!isUpdate) {
           const attRef = getKehadiranRef(newId);
@@ -1010,14 +1034,14 @@ export default function RaportPAUD() {
   const handleSaveSiswa = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!siswaForm.namaSiswa || !siswaForm.idKelas) {
-      alert("Nama siswa dan Kelas wajib dipilih!");
+      showToast("Nama siswa dan Kelas wajib dipilih!", "error");
       return;
     }
 
     try {
       if (editingSiswa) {
         const docRef = getSiswaRef(editingSiswa.id);
-        await setDoc(docRef, { ...editingSiswa, ...siswaForm as Siswa });
+        await setDoc(docRef, sanitizeForFirestore({ ...editingSiswa, ...(siswaForm as Siswa) }));
         setEditingSiswa(null);
       } else {
         const id = "S-" + Date.now();
@@ -1041,7 +1065,7 @@ export default function RaportPAUD() {
           agama: siswaForm.agama || "Islam",
           idKelas: siswaForm.idKelas || ""
         };
-        await setDoc(docRef, newS);
+        await setDoc(docRef, sanitizeForFirestore(newS));
 
         const attRef = getKehadiranRef(id);
         await setDoc(attRef, { idSiswa: id, sakit: 0, ijin: 0, tanpaKet: 0 });
@@ -1090,15 +1114,15 @@ export default function RaportPAUD() {
       return;
     }
 
-    if (currentUserProfile?.role !== "admin") {
-      alert("Akses Ditolak: Hanya Admin yang dapat mengelola Kategori Intrakurikuler.");
+    if (!isAdmin) {
+      showToast("Akses Ditolak: Hanya Admin yang dapat mengelola Kategori Intrakurikuler.", "error");
       return;
     }
 
     try {
       if (editingKategori) {
         const docRef = doc(db, "kategoriIntrakurikuler", editingKategori.id);
-        await updateDoc(docRef, kategoriForm);
+        await updateDoc(docRef, sanitizeForFirestore(kategoriForm));
         showToast("Berhasil update kategori", "success");
       } else {
         const id = "KAT-" + Date.now();
@@ -1107,7 +1131,7 @@ export default function RaportPAUD() {
           id,
           namaKategori: kategoriForm.namaKategori,
         };
-        await setDoc(docRef, newKat);
+        await setDoc(docRef, sanitizeForFirestore(newKat));
         showToast("Berhasil menambah kategori", "success");
       }
       setKategoriForm({ namaKategori: "" });
@@ -1137,7 +1161,6 @@ export default function RaportPAUD() {
       setKategoriToDelete(null);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `kategoriIntrakurikuler/${kategoriToDelete?.id}`);
-      showToast("Gagal menghapus kategori: " + (err instanceof Error ? err.message : String(err)), "error");
     }
   };
 
@@ -1146,8 +1169,8 @@ export default function RaportPAUD() {
     e.preventDefault();
     if (!tpForm.deskripsi || !tpForm.idKelas) return;
 
-    if (currentUserProfile?.role !== "admin") {
-      alert("Akses Ditolak: Hanya Admin yang dapat mengelola butir Tujuan Pembelajaran!");
+    if (!isAdmin) {
+      showToast("Akses Ditolak: Hanya Admin yang dapat mengelola butir Tujuan Pembelajaran!", "error");
       return;
     }
 
@@ -1158,9 +1181,9 @@ export default function RaportPAUD() {
           idKategori: tpForm.idKategori,
           deskripsi: tpForm.deskripsi,
           idKelas: tpForm.idKelas,
-          aktivitasMetode: tpForm.aktivitasMetode
+          aktivitasMetode: tpForm.aktivitasMetode || ""
         };
-        await setDoc(getTpRef(editingTp.id), updatedTp);
+        await setDoc(getTpRef(editingTp.id), sanitizeForFirestore(updatedTp));
         showToast("Berhasil mengubah Tujuan Pembelajaran (TP)!", "success");
         setEditingTp(null);
       } else {
@@ -1170,9 +1193,9 @@ export default function RaportPAUD() {
           idKategori: tpForm.idKategori,
           deskripsi: tpForm.deskripsi,
           idKelas: tpForm.idKelas,
-          aktivitasMetode: tpForm.aktivitasMetode
+          aktivitasMetode: tpForm.aktivitasMetode || ""
         };
-        await setDoc(getTpRef(id), newTp);
+        await setDoc(getTpRef(id), sanitizeForFirestore(newTp));
         showToast("Berhasil menambahkan Tujuan Pembelajaran (TP)!", "success");
       }
       setTpForm({ ...tpForm, deskripsi: "", aktivitasMetode: "" });
@@ -1183,8 +1206,8 @@ export default function RaportPAUD() {
   };
 
   const handleDeleteTp = (tp: TujuanPembelajaran) => {
-    if (currentUserProfile?.role !== "admin") {
-      alert("Akses Ditolak: Hanya Admin yang dapat menghapus butir Tujuan Pembelajaran!");
+    if (!isAdmin) {
+      showToast("Akses Ditolak: Hanya Admin yang dapat menghapus butir Tujuan Pembelajaran!", "error");
       return;
     }
     setTpToDelete(tp);
@@ -1202,7 +1225,6 @@ export default function RaportPAUD() {
       setTpToDelete(null);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `tujuanPembelajaran/${tpToDelete.id}`);
-      showToast("Gagal menghapus Tujuan Pembelajaran: " + (err instanceof Error ? err.message : String(err)), "error");
     }
   };
 
@@ -1211,8 +1233,8 @@ export default function RaportPAUD() {
     e.preventDefault();
     if (!subForm.namaSubdimensi || !subForm.idKelas) return;
 
-    if (currentUserProfile?.role !== "admin") {
-      alert("Akses Ditolak: Hanya Admin yang dapat mengelola butir Subdimensi P5!");
+    if (!isAdmin) {
+      showToast("Akses Ditolak: Hanya Admin yang dapat mengelola butir Subdimensi P5!", "error");
       return;
     }
 
@@ -1227,32 +1249,13 @@ export default function RaportPAUD() {
         descMahir: subForm.descMahir || "",
         capaian: subForm.capaian || {}
       };
-      await setDoc(getSubdimensiRef(id), newSub);
+      await setDoc(getSubdimensiRef(id), sanitizeForFirestore(newSub));
       setSubForm({ namaSubdimensi: "", idKelas: subForm.idKelas, descBerkembang: "", descCakap: "", descMahir: "", capaian: {} });
       setEditingSub(null);
       setShowAddSub(false);
       showToast(editingSub ? "Subdimensi berhasil diperbarui" : "Subdimensi berhasil ditambahkan");
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, "subdimensiKokurikuler");
-    }
-  };
-
-  const handleDeleteSub = async (id: string) => {
-    if (currentUserProfile?.role !== "admin") {
-      alert("Akses Ditolak: Hanya Admin yang dapat menghapus butir Subdimensi P5!");
-      return;
-    }
-
-    if (confirm("Hapus Subdimensi Kokurikuler ini beserta nilainya?")) {
-      try {
-        await deleteDoc(getSubdimensiRef(id));
-        const relatedNilai = state.nilaiKokurikuler.filter(n => n.idSubdimensi === id);
-        for (const item of relatedNilai) {
-          await deleteDoc(getNilaiKokuriRef(item.idSiswa, id));
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `subdimensiKokurikuler/${id}`);
-      }
     }
   };
 
@@ -1352,8 +1355,8 @@ export default function RaportPAUD() {
 
   // --- ACTIONS: SCHOOL & SETTINGS ---
   const handleUpdateSchool = async (field: keyof DataSekolah, val: any) => {
-    if (currentUserProfile?.role !== "admin") {
-      alert("Akses Ditolak: Hanya Admin yang dapat mengubah identitas data sekolah!");
+    if (!isAdmin) {
+      showToast("Akses Ditolak: Hanya Admin yang dapat mengubah identitas data sekolah!", "error");
       return;
     }
 
@@ -1361,26 +1364,22 @@ export default function RaportPAUD() {
       const schoolRef = doc(db, "dataSekolah", "default");
       
       // Prevent Firestore 1MB limits by rejecting values that exceed safe margins
-      if (field === "logo" && typeof val === "string" && val.length > 600000) {
-        alert("Ukuran file logo terlalu besar. Silakan upload ulang file gambar yang lebih kecil (di bawah 500 KB).");
+      if ((field === "logo" || field === "logoSidebar" || field === "logoLogin") && typeof val === "string" && val.length > 600000) {
+        showToast("Ukuran file logo terlalu besar. Silakan upload ulang file gambar yang lebih kecil (di bawah 500 KB).", "error");
         return;
       }
 
-      // Safeguard: Check if any pre-existing logo in local state is too large
-      // When a user updates another field (e.g. Alamat or Kepala Sekolah), the spread operator
-      // { ...state.dataSekolah, [field]: val } will write the full logo string too.
-      // If that logo was historically a massive base64, we safely clear it to prevent Firestore crashes.
       let logoToSave = state.dataSekolah.logo || "";
       if (logoToSave.length > 600000) {
         console.warn("Melindungi Firestore: Logo lama terlalu besar, dikosongkan pengaman.");
         logoToSave = "";
       }
 
-      await setDoc(schoolRef, { 
+      await setDoc(schoolRef, sanitizeForFirestore({ 
         ...state.dataSekolah, 
         logo: field === "logo" ? val : logoToSave,
         [field]: val 
-      });
+      }));
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, "dataSekolah/default");
     }
@@ -1462,11 +1461,12 @@ export default function RaportPAUD() {
         return `${idx + 1}. Tujuan Pembelajaran: "${tp.deskripsi}" (Capaian: ${score})`;
       }).join("\n");
 
+      const firstName = (siswaItem.namaSiswa || "Ananda").split(" ")[0];
       promptText = `Buatkan deskripsi/narasi perkembangan gabungan (paling banyak 2-3 kalimat) yang meresumekan (merekapitulasi) capaian belajar untuk kategori kompetensi "${catName}" bagi siswa bernama ${siswaItem.namaSiswa}. 
 Berikut adalah rincian capaian setiap Tujuan Pembelajaran (TP) di kategori ini:
 ${tpSummary}
 
-Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, positif, dan santun. Fokus pada kelebihan, progres, dan apresiasi apa yang sudah dicapai anak, dengan menggunakan kata ganti 'ananda ${siswaItem.namaSiswa.split(" ")[0]}' atau '${siswaItem.namaSiswa.split(" ")[0]}'.`;
+Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, positif, dan santun. Fokus pada kelebihan, progres, dan apresiasi apa yang sudah dicapai anak, dengan menggunakan kata ganti 'ananda ${firstName}' atau '${firstName}'.`;
     } else {
       const sub = state.subdimensiKokurikuler.find(s => s.id === idItem);
       const itemDesc = sub?.namaSubdimensi || "";
@@ -1494,18 +1494,19 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
       });
 
       const data = await response.json();
-      if (data.text) {
+      if (response.ok && data.text) {
         if (type === "intra") {
           handleUpdateDescriptionIntra(idSiswa, idItem, data.text);
         } else {
           handleUpdateDescriptionKokuri(idSiswa, idItem, data.text);
         }
+        showToast("Narasi berhasil dibuat oleh AI!", "success");
       } else {
-        alert("Gagal memproses AI: " + (data.error || "Umpan balik tidak ditemukan."));
+        showToast("Gagal memproses AI: " + (data.error || "Umpan balik tidak ditemukan."), "error");
       }
     } catch (e: any) {
       console.error(e);
-      alert("Error memproses AI: " + (e?.message || e));
+      showToast("Error memproses AI: " + (e?.message || e), "error");
     } finally {
       setGeneratingAiItem(null);
     }
@@ -1557,15 +1558,16 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
       });
 
       const data = await response.json();
-      if (data.text) {
+      if (response.ok && data.text) {
         handleSaveCatatan(idSiswa, data.text);
         setAiPromptCustom("");
+        showToast("Narasi raport berhasil disusun oleh AI!", "success");
       } else {
-        alert("Gagal memproses narasi AI: " + (data.error || "Umpan balik tidak ditemukan."));
+        showToast("Gagal memproses narasi AI: " + (data.error || "Umpan balik tidak ditemukan."), "error");
       }
     } catch (e: any) {
       console.error(e);
-      alert("Error memproses AI. Silakan periksa koneksi Anda.");
+      showToast("Error memproses AI. Silakan periksa koneksi Anda.", "error");
     } finally {
       setGeneratingAi(null);
     }
@@ -1593,7 +1595,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `Backup-Data-Raport-PAUD-${state.dataSekolah.namaSekolah.replace(/\s+/g, "-")}.json`;
+    a.download = `Backup-Data-Raport-PAUD-${(state.dataSekolah.namaSekolah || "Sekolah").replace(/\s+/g, "-")}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -1602,8 +1604,8 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (currentUserProfile?.role !== "admin") {
-      alert("Akses Ditolak: Hanya Admin yang dapat mengimpor data!");
+    if (!isAdmin) {
+      showToast("Akses Ditolak: Hanya Admin yang dapat mengimpor data!", "error");
       return;
     }
 
@@ -1613,50 +1615,50 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
         const parsed = JSON.parse(event.target?.result as string);
         if (parsed.kelas && parsed.siswa && parsed.dataSekolah) {
           setDbLoading(true);
-          await setDoc(doc(db, "dataSekolah", "default"), parsed.dataSekolah);
+          await setDoc(doc(db, "dataSekolah", "default"), sanitizeForFirestore(parsed.dataSekolah));
           
           for (const k of parsed.kelas) {
-            await setDoc(getKelasRef(k.id), k);
+            await setDoc(getKelasRef(k.id), sanitizeForFirestore(k));
           }
           for (const s of parsed.siswa) {
-            await setDoc(getSiswaRef(s.id), s);
+            await setDoc(getSiswaRef(s.id), sanitizeForFirestore(s));
           }
           if (parsed.tujuanPembelajaran) {
             for (const tp of parsed.tujuanPembelajaran) {
-              await setDoc(getTpRef(tp.id), tp);
+              await setDoc(getTpRef(tp.id), sanitizeForFirestore(tp));
             }
           }
           if (parsed.subdimensiKokurikuler) {
             for (const sub of parsed.subdimensiKokurikuler) {
-              await setDoc(getSubdimensiRef(sub.id), sub);
+              await setDoc(getSubdimensiRef(sub.id), sanitizeForFirestore(sub));
             }
           }
           if (parsed.nilaiIntrakurikuler) {
             for (const ni of parsed.nilaiIntrakurikuler) {
-              await setDoc(getNilaiIntraRef(ni.idSiswa, ni.idTp), ni);
+              await setDoc(getNilaiIntraRef(ni.idSiswa, ni.idTp), sanitizeForFirestore(ni));
             }
           }
           if (parsed.nilaiKokurikuler) {
             for (const nk of parsed.nilaiKokurikuler) {
-              await setDoc(getNilaiKokuriRef(nk.idSiswa, nk.idSubdimensi), nk);
+              await setDoc(getNilaiKokuriRef(nk.idSiswa, nk.idSubdimensi), sanitizeForFirestore(nk));
             }
           }
           if (parsed.catatanAnak) {
             for (const c of parsed.catatanAnak) {
-              await setDoc(getCatatanRef(c.idSiswa), c);
+              await setDoc(getCatatanRef(c.idSiswa), sanitizeForFirestore(c));
             }
           }
           if (parsed.kehadiran) {
             for (const kh of parsed.kehadiran) {
-              await setDoc(getKehadiranRef(kh.idSiswa), kh);
+              await setDoc(getKehadiranRef(kh.idSiswa), sanitizeForFirestore(kh));
             }
           }
-          alert("Data sekolah berhasil dipulihkan (Import sukses)!");
+          showToast("Data sekolah berhasil dipulihkan (Import sukses)!", "success");
         } else {
-          alert("Format file tidak valid.");
+          showToast("Format file tidak valid.", "error");
         }
       } catch (err) {
-        alert("Gagal membaca file JSON.");
+        showToast("Gagal membaca file JSON.", "error");
       } finally {
         setDbLoading(false);
       }
@@ -1665,26 +1667,27 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
   };
 
   const handleImportPreviousData = async (type: 'siswa' | 'intra' | 'kokuri', sourceYear: string) => {
-    if (!sourceYear) {
-      alert("Silakan masukkan Tahun Pelajaran Asal terlebih dahulu (contoh: 2024/2025).");
+    const cleanSource = sourceYear.trim();
+    if (!cleanSource) {
+      showToast("Silakan masukkan Tahun Pelajaran Asal terlebih dahulu (contoh: 2024/2025).", "error");
       return;
     }
     
-    if (currentUserProfile?.role !== "admin") {
-      alert("Akses Ditolak: Hanya Admin yang dapat mengambil data.");
+    if (!isAdmin) {
+      showToast("Akses Ditolak: Hanya Admin yang dapat mengambil data.", "error");
       return;
     }
 
-    const normSource = sourceYear.trim().replace(/\//g, "_").replace(/\s+/g, "_");
-    const normDest = state.dataSekolah.thAjaran.trim().replace(/\//g, "_").replace(/\s+/g, "_");
+    const normSource = cleanSource.replace(/\//g, "_").replace(/\s+/g, "_");
+    const normDest = getNormYear();
 
     if (normSource === normDest) {
-      alert("Tahun Pelajaran asal dan tujuan tidak boleh sama!");
+      showToast("Tahun Pelajaran asal dan tujuan tidak boleh sama!", "error");
       return;
     }
 
     try {
-      setDbLoading(true);
+      setImportingPrevData(true);
 
       if (type === 'siswa') {
         const kelasColRef = collection(db, "tahun_pelajaran", normSource, "kelas");
@@ -1692,7 +1695,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
         
         let copiedKelasCount = 0;
         for (const d of kelasSnap.docs) {
-          const item = d.data();
+          const item = sanitizeForFirestore(d.data());
           await setDoc(getKelasRef(d.id), item);
           copiedKelasCount++;
         }
@@ -1702,12 +1705,16 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
         
         let copiedSiswaCount = 0;
         for (const d of siswaSnap.docs) {
-          const item = d.data();
+          const item = sanitizeForFirestore(d.data());
           await setDoc(getSiswaRef(d.id), item);
           copiedSiswaCount++;
         }
 
-        showToast(`Berhasil mengambil ${copiedKelasCount} Kelas dan ${copiedSiswaCount} Siswa lama dari Tahun Pelajaran ${sourceYear}!`, "success");
+        if (copiedKelasCount === 0 && copiedSiswaCount === 0) {
+          showToast(`Tidak ditemukan data kelas/siswa pada Tahun Pelajaran "${cleanSource}". Periksa penulisan tahun asal.`, "info");
+        } else {
+          showToast(`Berhasil mengambil ${copiedKelasCount} Kelas dan ${copiedSiswaCount} Siswa lama dari Tahun Pelajaran ${cleanSource}!`, "success");
+        }
       } 
       else if (type === 'intra') {
         const tpColRef = collection(db, "tahun_pelajaran", normSource, "tujuanPembelajaran");
@@ -1715,12 +1722,16 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
 
         let copiedTpCount = 0;
         for (const d of tpSnap.docs) {
-          const item = d.data();
+          const item = sanitizeForFirestore(d.data());
           await setDoc(getTpRef(d.id), item);
           copiedTpCount++;
         }
 
-        showToast(`Berhasil mengambil ${copiedTpCount} Tujuan Pembelajaran lama dari Tahun Pelajaran ${sourceYear}!`, "success");
+        if (copiedTpCount === 0) {
+          showToast(`Tidak ditemukan data Intrakurikuler (TP) pada Tahun Pelajaran "${cleanSource}".`, "info");
+        } else {
+          showToast(`Berhasil mengambil ${copiedTpCount} Tujuan Pembelajaran lama dari Tahun Pelajaran ${cleanSource}!`, "success");
+        }
       } 
       else if (type === 'kokuri') {
         const subColRef = collection(db, "tahun_pelajaran", normSource, "subdimensiKokurikuler");
@@ -1728,27 +1739,32 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
 
         let copiedSubCount = 0;
         for (const d of subSnap.docs) {
-          const item = d.data();
+          const item = sanitizeForFirestore(d.data());
           await setDoc(getSubdimensiRef(d.id), item);
           copiedSubCount++;
         }
 
-        showToast(`Berhasil mengambil ${copiedSubCount} Subdimensi Kokurikuler lama dari Tahun Pelajaran ${sourceYear}!`, "success");
+        if (copiedSubCount === 0) {
+          showToast(`Tidak ditemukan data Kokurikuler pada Tahun Pelajaran "${cleanSource}".`, "info");
+        } else {
+          showToast(`Berhasil mengambil ${copiedSubCount} Subdimensi Kokurikuler lama dari Tahun Pelajaran ${cleanSource}!`, "success");
+        }
       }
     } catch (err: any) {
       console.error("Error importing previous data:", err);
-      alert(`Gagal mengambil data: ${err?.message || String(err)}`);
+      showToast(`Gagal mengambil data: ${err?.message || String(err)}`, "error");
     } finally {
-      setDbLoading(false);
+      setImportingPrevData(false);
     }
   };
 
   // --- FILTERED COMPUTATIONS ---
   const filteredSiswa = state.siswa.filter(s => {
     const matchClass = selectedKelasFilter ? s.idKelas === selectedKelasFilter : true;
-    const matchSearch = s.namaSiswa.toLowerCase().includes(searchSiswa.toLowerCase()) || 
-                        s.nisn.includes(searchSiswa) || 
-                        s.namaAyah.toLowerCase().includes(searchSiswa.toLowerCase());
+    const q = searchSiswa.toLowerCase();
+    const matchSearch = (s.namaSiswa || "").toLowerCase().includes(q) || 
+                        (s.nisn || "").includes(searchSiswa) || 
+                        (s.namaAyah || "").toLowerCase().includes(q);
     return matchClass && matchSearch;
   });
 
@@ -3320,7 +3336,11 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                                 <h4 className="text-sm font-bold text-slate-800 leading-relaxed">{sub.namaSubdimensi}</h4>
                               </div>
                               
-                              <div className={`grid grid-cols-1 md:grid-cols-${state.labelP5.length > 0 ? Math.min(state.labelP5.length, 4) : 3} gap-3`}>
+                              <div className={`grid grid-cols-1 ${
+                                state.labelP5.length === 1 ? "md:grid-cols-1" :
+                                state.labelP5.length === 2 ? "md:grid-cols-2" :
+                                state.labelP5.length >= 4 ? "md:grid-cols-4" : "md:grid-cols-3"
+                              } gap-3`}>
                                 {state.labelP5.map((label) => {
                                   const colors = [
                                     { bg: "bg-emerald-500", text: "text-emerald-700", border: "border-emerald-100", light: "bg-emerald-50/50" },
@@ -3329,7 +3349,8 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                                     { bg: "bg-amber-500", text: "text-amber-700", border: "border-amber-100", light: "bg-amber-50/50" },
                                     { bg: "bg-rose-500", text: "text-rose-700", border: "border-rose-100", light: "bg-rose-50/50" },
                                   ];
-                                  const color = colors[(label.order - 1) % colors.length];
+                                  const rawIdx = ((Number(label.order) || 1) - 1) % colors.length;
+                                  const color = colors[rawIdx < 0 ? rawIdx + colors.length : rawIdx] || colors[0];
                                   const desc = sub.capaian?.[label.id] || (label.namaLabel === "Berkembang" ? sub.descBerkembang : label.namaLabel === "Cakap" ? sub.descCakap : label.namaLabel === "Mahir" ? sub.descMahir : "");
                                   
                                   return (
@@ -3587,9 +3608,14 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                                         <div className="relative group quill-editor-wrapper">
                                           <div className="bg-white rounded-xl overflow-hidden border border-slate-200 focus-within:ring-2 focus-within:ring-emerald-600 transition-all">
                                             <ReactQuill
+                                              key={`quill-intra-${s.id}-${kat.id}`}
                                               theme="snow"
                                               value={currentCatDesc}
-                                              onChange={(val) => handleUpdateDescriptionIntra(s.id, kat.id, val)}
+                                              onChange={(val, _delta, source) => {
+                                                if (source === "user") {
+                                                  handleUpdateDescriptionIntra(s.id, kat.id, val);
+                                                }
+                                              }}
                                               modules={quillModules}
                                               formats={quillFormats}
                                               placeholder={`Tuliskan deskripsi narasi perkembangan gabungan (rekap) untuk aspek ${kat.namaKategori}...`}
@@ -3776,7 +3802,8 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                                                 { bg: "bg-amber-500", text: "text-amber-700", border: "border-amber-100", light: "bg-amber-50/45" },
                                                 { bg: "bg-rose-500", text: "text-rose-700", border: "border-rose-100", light: "bg-rose-50/45" },
                                               ];
-                                              const color = colors[(label.order - 1) % colors.length] || colors[0];
+                                              const rawIdx = ((Number(label.order) || 1) - 1) % colors.length;
+                                              const color = colors[rawIdx < 0 ? rawIdx + colors.length : rawIdx] || colors[0];
                                               const desc = sub.capaian?.[label.id] || (label.namaLabel === "Berkembang" ? sub.descBerkembang : label.namaLabel === "Cakap" ? sub.descCakap : label.namaLabel === "Mahir" ? sub.descMahir : "");
 
                                               return (
@@ -3793,9 +3820,14 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                                       <div className="relative group quill-editor-wrapper">
                                         <div className="bg-white rounded-xl overflow-hidden border border-slate-200 focus-within:ring-2 focus-within:ring-emerald-600 transition-all">
                                           <ReactQuill
+                                            key={`quill-kokuri-${s.id}-${sub.id}`}
                                             theme="snow"
                                             value={currentDesc}
-                                            onChange={(val) => handleUpdateDescriptionKokuri(s.id, sub.id, val)}
+                                            onChange={(val, _delta, source) => {
+                                              if (source === "user") {
+                                                handleUpdateDescriptionKokuri(s.id, sub.id, val);
+                                              }
+                                            }}
                                             modules={quillModules}
                                             formats={quillFormats}
                                             placeholder={`Tuliskan narasi perkembangan untuk subdimensi Projek ini...`}
@@ -3928,9 +3960,14 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                               <div className="quill-editor-wrapper">
                                 <div className="bg-white rounded-xl overflow-hidden border border-slate-200 focus-within:ring-2 focus-within:ring-emerald-600 transition-all">
                                   <ReactQuill
+                                    key={`quill-catatan-${s.id}`}
                                     theme="snow"
                                     value={noteText}
-                                    onChange={(val) => handleSaveCatatan(s.id, val)}
+                                    onChange={(val, _delta, source) => {
+                                      if (source === "user") {
+                                        handleSaveCatatan(s.id, val);
+                                      }
+                                    }}
                                     modules={quillModules}
                                     formats={quillFormats}
                                     placeholder="Ketik deskripsi perkembangan ananda di sini secara bebas..."
@@ -4904,13 +4941,44 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
 
                     <div>
                       <label className="block text-xs font-medium text-slate-600 mb-1">Tahun Pelajaran Aktif</label>
-                      <input
-                        type="text"
-                        placeholder="Contoh: 2025/2026"
-                        value={state.dataSekolah.thAjaran}
-                        onChange={(e) => handleUpdateSchool("thAjaran", e.target.value)}
-                        className="w-full text-sm border border-slate-200 px-3 py-2 rounded-lg font-medium focus:outline-emerald-600"
-                      />
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          placeholder="Contoh: 2025/2026"
+                          value={thAjaranDraft}
+                          onChange={(e) => setThAjaranDraft(e.target.value)}
+                          onBlur={() => {
+                            const trimmed = thAjaranDraft.trim();
+                            if (trimmed && trimmed !== state.dataSekolah.thAjaran) {
+                              handleUpdateSchool("thAjaran", trimmed);
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              const trimmed = thAjaranDraft.trim();
+                              if (trimmed && trimmed !== state.dataSekolah.thAjaran) {
+                                handleUpdateSchool("thAjaran", trimmed);
+                                showToast(`Tahun Pelajaran aktif diubah ke ${trimmed}`, "success");
+                              }
+                            }
+                          }}
+                          className="w-full text-sm border border-slate-200 px-3 py-2 rounded-lg font-medium focus:outline-emerald-600"
+                        />
+                        {thAjaranDraft.trim() && thAjaranDraft.trim() !== state.dataSekolah.thAjaran && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const trimmed = thAjaranDraft.trim();
+                              handleUpdateSchool("thAjaran", trimmed);
+                              showToast(`Tahun Pelajaran aktif diubah ke ${trimmed}`, "success");
+                            }}
+                            className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer"
+                          >
+                            Terapkan
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <div>
@@ -4951,24 +5019,27 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                               <button
                                 type="button"
+                                disabled={importingPrevData}
                                 onClick={() => handleImportPreviousData('siswa', sourceYearImport)}
-                                className="flex items-center justify-center gap-1.5 px-3 py-2.5 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-[11px] font-bold transition shadow-sm cursor-pointer"
+                                className="flex items-center justify-center gap-1.5 px-3 py-2.5 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white rounded-lg text-[11px] font-bold transition shadow-sm cursor-pointer"
                               >
                                 📥 Ambil Siswa Lama
                               </button>
                               
                               <button
                                 type="button"
+                                disabled={importingPrevData}
                                 onClick={() => handleImportPreviousData('intra', sourceYearImport)}
-                                className="flex items-center justify-center gap-1.5 px-3 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-bold transition shadow-sm cursor-pointer"
+                                className="flex items-center justify-center gap-1.5 px-3 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-lg text-[11px] font-bold transition shadow-sm cursor-pointer"
                               >
                                 📖 Ambil Intrakurikuler
                               </button>
                               
                               <button
                                 type="button"
+                                disabled={importingPrevData}
                                 onClick={() => handleImportPreviousData('kokuri', sourceYearImport)}
-                                className="flex items-center justify-center gap-1.5 px-3 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[11px] font-bold transition shadow-sm cursor-pointer"
+                                className="flex items-center justify-center gap-1.5 px-3 py-2.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-lg text-[11px] font-bold transition shadow-sm cursor-pointer"
                               >
                                 🎨 Ambil Kokurikuler
                               </button>
@@ -5824,7 +5895,8 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                       { bg: "bg-amber-500", text: "text-amber-600", border: "border-amber-500", light: "bg-amber-50/10" },
                       { bg: "bg-rose-500", text: "text-rose-600", border: "border-rose-500", light: "bg-rose-50/10" },
                     ];
-                    const color = colors[(label.order - 1) % colors.length];
+                    const rawIdx = ((Number(label.order) || 1) - 1) % colors.length;
+                    const color = colors[rawIdx < 0 ? rawIdx + colors.length : rawIdx] || colors[0];
                     
                     return (
                       <div key={label.id} className="space-y-1.5">
@@ -5839,7 +5911,7 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
                             ...subForm, 
                             capaian: { ...subForm.capaian, [label.id]: e.target.value } 
                           })}
-                          className={`w-full text-xs border border-slate-200 px-3 py-2.5 rounded-xl ${color.light} focus:bg-white transition outline-none focus:ring-2 focus:ring-opacity-20 focus:ring-${color.bg.split('-')[1]}-500 focus:border-${color.bg.split('-')[1]}-500 font-medium font-sans`}
+                          className={`w-full text-xs border border-slate-200 px-3 py-2.5 rounded-xl ${color.light} focus:bg-white transition outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 font-medium font-sans`}
                         />
                       </div>
                     );
@@ -6053,7 +6125,12 @@ Tuliskan ulasan dalam bahasa Indonesia yang hangat, bersahabat, profesional, pos
               <button
                 onClick={async () => {
                    try {
-                     await deleteDoc(getSubdimensiRef(subToDelete.id));
+                     const subId = subToDelete.id;
+                     await deleteDoc(getSubdimensiRef(subId));
+                     const relatedNilai = state.nilaiKokurikuler.filter(n => n.idSubdimensi === subId);
+                     for (const item of relatedNilai) {
+                       await deleteDoc(getNilaiKokuriRef(item.idSiswa, subId));
+                     }
                      setSubToDelete(null);
                      showToast("Subdimensi berhasil dihapus", "success");
                    } catch (err) {

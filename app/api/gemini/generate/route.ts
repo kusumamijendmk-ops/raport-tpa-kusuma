@@ -80,8 +80,15 @@ Tolong formulasikan narasi raport komprehensif yang rapi dan menginspirasi orang
     }
 
     // Default to Gemini API
+    if (!process.env.GEMINI_API_KEY) {
+      return NextResponse.json(
+        { error: "GEMINI_API_KEY belum dikonfigurasi pada server." },
+        { status: 500 }
+      );
+    }
+
     const response = await ai.models.generateContent({
-      model: "gemini-3.5-flash",
+      model: "gemini-4-hydrogen",
       contents: fullPrompt,
       config: {
         systemInstruction,
